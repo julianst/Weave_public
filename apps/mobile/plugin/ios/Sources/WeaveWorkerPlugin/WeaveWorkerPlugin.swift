@@ -1,6 +1,7 @@
 import BareKit
 import Capacitor
 import Foundation
+import Security
 import UIKit
 
 /// Runs the phone app's worker (worklet/main.ts, packed into
@@ -24,6 +25,28 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
     /// IPC callbacks come on bare-kit's own queue; everything here goes through this one.
     private let queue = DispatchQueue(label: "app.weave.worker")
 
+    /// This device's key for the worker's home: made once, kept in the Keychain for this device only. It can be read
+    /// once the phone was unlocked after starting, so a message can wake the app while the screen is locked.
+    private static func deviceKey() -> Data? {
+        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.weave.home", kSecAttrAccount as String: "device-key"]
+        var found: CFTypeRef?
+        let read = SecItemCopyMatching(item.merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
+        if read == errSecSuccess, let key = found as? Data, key.count == 32 { return key }
+        guard read == errSecItemNotFound else {
+            CAPLog.print("WeaveWorker: the Keychain didn't give the device's key (\(read))")
+            return nil
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        let key = Data(bytes)
+        let added = SecItemAdd(item.merging([kSecValueData as String: key, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+        guard added == errSecSuccess else {
+            CAPLog.print("WeaveWorker: the Keychain didn't take the device's key (\(added))")
+            return nil
+        }
+        return key
+    }
+
     override public func load() {
         guard let url = Bundle.main.url(forResource: "worklet.ios", withExtension: "bundle", subdirectory: "public"),
               let source = try? Data(contentsOf: url),
@@ -41,7 +64,10 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
 
         // First: where the worker keeps its file (the phone's key and its computer).
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("weave").path
-        let start = try? JSONSerialization.data(withJSONObject: ["op": "start", "dir": dir])
+        // And the key of this device that seals the home's key: in the Keychain, never in a backup or on another device.
+        var first: [String: Any] = ["op": "start", "dir": dir]
+        if let key = WeaveWorkerPlugin.deviceKey() { first["deviceKey"] = key.base64EncodedString() }
+        let start = try? JSONSerialization.data(withJSONObject: first)
         send((start ?? Data()) + Data("\n".utf8))
 
         let center = NotificationCenter.default

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { b64u } from '@weave/core';
 import { closeOpenStores, resolveHome, WeaveNode } from '../src/index.ts';
-import { forgetVaults, readSecretJson, vaultOf } from '../src/vault.ts';
+import { forgetVaults, readSecretJson, useDeviceKey, vaultOf } from '../src/vault.ts';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -75,6 +75,51 @@ describe('keys at rest', () => {
     cpSync(join(agents, 'one.json'), join(agents, 'two.json'));
     forgetVaults();
     expect(() => WeaveNode.open(dir)).toThrow();
+  });
+
+  it('seals the home key with a key the app around it holds (a phone), and moves a home from before under it', async () => {
+    const device = new Uint8Array(32).fill(7);
+    const dir = mkdtempSync(join(tmpdir(), 'weave-vault-device-'));
+    try {
+      useDeviceKey('keychain', device);
+      const { node } = WeaveNode.create('Phone', dir);
+      const did = node.identity.author;
+      await node.close();
+      const stored = JSON.parse(readFileSync(join(dir, 'vault.json'), 'utf8'));
+      expect(stored).toMatchObject({ keystore: 'keychain', device: true });
+      expect(stored.key).toBeUndefined();
+      expect(vaultOf(resolveHome(dir)).warning).toBeUndefined();
+      // A new process with the key opens it; without it, or with another, it stays shut.
+      closeOpenStores();
+      forgetVaults();
+      const again = WeaveNode.open(dir);
+      expect(again.identity.author).toBe(did);
+      await again.close();
+      closeOpenStores();
+      forgetVaults();
+      useDeviceKey('keychain', new Uint8Array(32).fill(8));
+      expect(() => vaultOf(resolveHome(dir))).toThrow(/locked/);
+      forgetVaults();
+      useDeviceKey('keychain', undefined);
+      expect(() => vaultOf(resolveHome(dir))).toThrow(/gave no key/);
+
+      // A home whose key was in the file: under the device's key from the first opening on.
+      const before = mkdtempSync(join(tmpdir(), 'weave-vault-before-'));
+      const home = resolveHome(before);
+      const key = vaultOf(home).key;
+      expect(JSON.parse(readFileSync(join(before, 'vault.json'), 'utf8')).keystore).toBe('file');
+      forgetVaults();
+      useDeviceKey('keychain', device);
+      expect(b64u.encode(vaultOf(home).key)).toBe(b64u.encode(key));
+      const moved = JSON.parse(readFileSync(join(before, 'vault.json'), 'utf8'));
+      expect(moved.key).toBeUndefined();
+      expect(moved.device).toBe(true);
+      rmSync(before, { recursive: true, force: true });
+    } finally {
+      useDeviceKey('keychain', undefined);
+      forgetVaults();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('wraps the home key with the operating system’s keystore', () => {

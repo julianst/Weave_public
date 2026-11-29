@@ -9,7 +9,8 @@
 // nothing to pair, the screens start with a new account.
 
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, chmodSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
@@ -35,7 +36,11 @@ process.on('exit', () => child.kill());
 mkdirSync(data, { recursive: true });
 // --bootstrap host:port: the DHT of a test network for a node of its own (one nobody answers at keeps it off the public one).
 const [host, at] = (values.bootstrap ?? '').split(':');
-worker.write(`${JSON.stringify({ op: 'start', dir: data, ...(host ? { bootstrap: [{ host, port: Number(at) }] } : {}) })}\n`);
+// What the app's own shell does on a phone, with the phone's keystore: a key of the device's, here in a file beside the data.
+const deviceKeyFile = `${data}.device-key`;
+if (values.own && !existsSync(deviceKeyFile)) writeFileSync(deviceKeyFile, randomBytes(32).toString('base64'));
+const deviceKey = values.own ? readFileSync(deviceKeyFile, 'utf8') : undefined;
+worker.write(`${JSON.stringify({ op: 'start', dir: data, ...(deviceKey ? { deviceKey } : {}), ...(host ? { bootstrap: [{ host, port: Number(at) }] } : {}) })}\n`);
 
 const screens = new Set<ServerResponse>();
 let buffer = '';

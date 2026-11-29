@@ -130,6 +130,11 @@ try {
   const again = await run<{ home: string; hasIdentity: boolean; connected: boolean }>('window.weave.state()');
   if (!again.hasIdentity || !again.connected || again.home !== 'Phone') throw new Error(`came back as ${JSON.stringify(again)}`);
   passed('opened again, the account is there', again);
+  // The home's key is sealed with the key the app holds in the phone's keystore: not in the folder, and no warning.
+  const homeKey = await run<{ keystore: string; keystoreWarning?: string }>('window.weave.call("status").then((a) => a.result)');
+  const vault = JSON.parse(readFileSync(join(data, 'home', 'vault.json'), 'utf8')) as { key?: string; device?: boolean; sealed?: unknown };
+  if (homeKey.keystore !== 'keychain' || homeKey.keystoreWarning || vault.key || !vault.device || !vault.sealed) throw new Error(`the home's key: ${JSON.stringify({ homeKey: { keystore: homeKey.keystore, warning: homeKey.keystoreWarning }, vault: Object.keys(vault) })}`);
+  passed("the home's key is sealed with the one the app keeps in the phone's keystore", Object.keys(vault));
   // A call that isn't a phone's answers with its error, as a computer's bridge does, for the screens to throw.
   const refused = await run<{ error?: string }>('window.weave.call("pairPhone")');
   if (!/isn't on a phone/.test(refused.error ?? '')) throw new Error(`pairPhone answered ${JSON.stringify(refused)}`);

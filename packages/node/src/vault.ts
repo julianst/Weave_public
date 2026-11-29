@@ -22,6 +22,8 @@ import { readJson, writeJson, type Home } from './home.ts';
  *   secure-enclave  macOS: a key inside the Secure Enclave, through the weave-se helper (CryptoKit)
  *   yubikey         a YubiKey's HMAC challenge-response (slot 2), through `ykman`
  *
+ * Or sealed with a key the app around the node holds (a phone app, in the phone's Keychain): useDeviceKey.
+ *
  * WEAVE_KEYSTORE picks one when a home is made (file on purpose: tests, CI, headless boxes).
  * Each sealed file is bound to its path in the home, so files can't be swapped.
  */
@@ -43,8 +45,10 @@ interface VaultFile {
   /** yubikey: the challenge and the slot answering it. */
   challenge?: string;
   slot?: number;
-  /** secure-enclave, yubikey: the home key, sealed with what the hardware gives back. */
+  /** secure-enclave, yubikey: the home key, sealed with what the hardware gives back. With `device`: with the app's key. */
   sealed?: Sealed;
+  /** The key that opens `sealed` is one the app around the node holds in the device's keystore (useDeviceKey). */
+  device?: true;
   /** kms (stage 14): the company's key service that wraps the home key, the wrapped key, and what it's bound to. */
   provider?: Json;
   wrapped?: string;
@@ -75,10 +79,33 @@ export function vaultOf(home: Home): Vault {
   return vault;
 }
 
+/**
+ * A phone has no program to ask for its keystore: the app around the node keeps a key there and hands it over before a
+ * home opens. It seals the home key, as a hardware keystore's answer does; without it the home doesn't open.
+ */
+let deviceKey: { keystore: Keystore; secret: Uint8Array } | undefined;
+
+export function useDeviceKey(keystore: Keystore, secret: Uint8Array | undefined): void {
+  deviceKey = secret ? { keystore, secret } : undefined;
+}
+
+const deviceSealing = (secret: Uint8Array) => new Uint8Array(hkdfSync('sha256', secret, new Uint8Array(0), 'weave/vault/device/v1', 32));
+const sealedForDevice = (device: { keystore: Keystore; secret: Uint8Array }, key: Uint8Array): VaultFile => ({ v: 1, keystore: device.keystore, device: true, sealed: seal(deviceSealing(device.secret), b64u.encode(key), 'weave/vault/home-key') });
+
 function openVault(home: Home, stored: VaultFile): Vault {
   // A company's server: the home key is in the company's key service, unlocked (asynchronously) before anything opens.
   if (stored.keystore === 'kms') throw new Error(`this Weave home's key is in the company's key service: unlock it first (weave-server does, with its key service's settings)`);
   try {
+    if (stored.device) {
+      if (!deviceKey) throw new Error("the app gave no key from the device's keystore");
+      return { keystore: stored.keystore, key: b64u.decode(open(deviceSealing(deviceKey.secret), stored.sealed!, 'weave/vault/home-key') as string) };
+    }
+    // A home from before the app held a key: its home key moves under it, and is no longer in the file.
+    if (stored.keystore === 'file' && deviceKey) {
+      const key = b64u.decode(stored.key!);
+      writeJson(vaultPath(home), sealedForDevice(deviceKey, key));
+      return { keystore: deviceKey.keystore, key };
+    }
     if (stored.keystore === 'file') return { keystore: 'file', key: b64u.decode(stored.key!), warning: FILE_WARNING };
     return { keystore: stored.keystore, key: b64u.decode(unwrap(stored)) };
   } catch (error) {
@@ -110,6 +137,10 @@ const FILE_WARNING = 'your keys are not protected by the operating system: anyon
 
 function createVault(home: Home): Vault {
   const key = new Uint8Array(randomBytes(32));
+  if (deviceKey) {
+    writeJson(vaultPath(home), sealedForDevice(deviceKey, key));
+    return { keystore: deviceKey.keystore, key };
+  }
   const asked = process.env.WEAVE_KEYSTORE;
   // Hardware, if asked for: it must work, or there's no home (better than silently less protection).
   if (asked && (HARDWARE_KEYSTORES as readonly string[]).includes(asked)) {

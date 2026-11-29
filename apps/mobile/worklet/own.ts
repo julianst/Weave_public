@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
-import { keepReconciling, loadConfig, PHONE_METHODS, resolveHome, saveConfig, WeaveNode } from '@weave/node';
+import { keepReconciling, loadConfig, PHONE_METHODS, resolveHome, saveConfig, useDeviceKey, WeaveNode } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
 import { serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
 import type { Listener, Pipe } from './phone.ts';
+/** What Weave ships with for newcomers (martl's contact, through martl's front door). */
+import bundle from '../../../weave.bundle.json' with { type: 'json' };
 
 /*
  * The phone app's worker with a node of its own: the whole WeaveNode runs here, on Bare, with its home in the app's
@@ -109,6 +111,9 @@ export class Own {
       this.#bootstrap = message.bootstrap as Array<{ host: string; port: number }> | undefined;
       mkdirSync(this.#dir, { recursive: true });
       this.#shipped = shippedIn(String(message.dir));
+      // The key the app keeps in the phone's keystore seals the home's key; without one the home says it isn't protected.
+      const deviceKey = typeof message.deviceKey === 'string' ? new Uint8Array(Buffer.from(message.deviceKey, 'base64')) : undefined;
+      useDeviceKey('keychain', deviceKey?.length === 32 ? deviceKey : undefined);
       if (existsSync(resolveHome(this.#dir).identity)) this.#adopt(WeaveNode.open(this.#dir, { keepEvents: true }));
       return;
     }
@@ -123,6 +128,8 @@ export class Own {
         if (this.#node) throw new Error('this phone has an account already');
         const made = WeaveNode.create(String(message.name ?? ''), dir);
         this.#adopt(made.node);
+        // A new account knows the contacts Weave ships with, as `weave init` gives them; not on a check's own network.
+        if (!this.#bootstrap?.length) void made.node.applyBundle(bundle).catch((error: Error) => console.error(`weave: the contacts Weave ships with: ${error.message}`));
         return made.words;
       }
       case 'restore': {
