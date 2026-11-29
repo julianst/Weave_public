@@ -15,6 +15,8 @@ import createTestnet from 'hyperdht/testnet.js';
 import { closeOpenStores, loadConfig, resolveHome, saveConfig, WeaveNode } from '@weave/node';
 import { buildComponent } from '../../packages/node/test/helpers/components.ts';
 import { folderWith, releaseFolder } from '../../packages/node/test/helpers/release.ts';
+import { KIND_ARTIFACT_MIRROR, parseManifest, type Json } from '@weave/core';
+import { packFolder, storeFiles } from '../../packages/node/src/weavereleases.ts';
 
 const PORT = 8796;
 const DEBUG = 9336;
@@ -206,6 +208,28 @@ try {
   if (page.status !== 200 || !/^sandbox allow-scripts;.*connect-src 'none'/.test(policy) || !(await page.text()).includes('<main id="columns">')) throw new Error(`the lens's view at ${base}: ${page.status}, ${policy}`);
   if ((await fetch(`${base}app.js`)).status !== 200 || (await fetch(`${base}..%2Fboard.wasm`)).status !== 404) throw new Error("the lens's view serves the wrong files");
   passed("the lens's view is served on the phone, sandboxed, and nothing but its files", base.replace(/\/lens\/.*$/, '/lens/…'));
+
+  // A lens released on GitHub, as the photo book's is: its release names a file on GitHub and its fingerprint, no
+  // blobs. A phone runs no fetcher that reaches GitHub, as a page doesn't: it gets the file as the blobs Lena's
+  // computer kept when it fetched it (its mirror), carried along by the board's pin, and checks it against the
+  // release. Published here as GitHub releases and her fetcher would have (the file never was on GitHub).
+  const packed = packFolder(kanban);
+  const { install: _install, ...plain } = packed.manifest;
+  const kept = storeFiles(packed.files, (data) => void lena.blobs.put(data)).wasm!;
+  const lensProject = await lena.createProject({ name: 'Lens' });
+  const onGitHub = parseManifest({ ...plain, install: { tag: 'v1.0', source: { provider: 'github', ref: 'lena/kanban' }, assets: { wasm: { file: kept.file, sha256: kept.sha256, size: kept.size } } } });
+  const release = await lena.publish({ kind: 'weave.app', body: onGitHub as unknown as Json, space: lensProject.id });
+  await lena.publish({ kind: KIND_ARTIFACT_MIRROR, body: { release: release.id, platform: 'wasm', file: kept.file, size: kept.size, sha256: kept.sha256, parts: kept.parts } as unknown as Json, space: lensProject.id });
+  await lena.setBoard({ project: 'Trip', name: 'photos', title: 'Photos' });
+  await lena.setBoardLens({ space: 'Trip', board: 'photos', from: { project: 'Lens' }, mode: 'require' });
+  const fromGitHub = await until('the board through the lens from GitHub', async () => {
+    const seen = await call<Board>('boardView', { space: 'Trip', board: 'photos' });
+    return seen.result?.state ? seen.result : undefined;
+  }, 120_000).catch(async (error: Error) => {
+    throw new Error(`${error.message}; the board said: ${JSON.stringify(await call('boardView', { space: 'Trip', board: 'photos' })).slice(0, 600)}; the page said: ${wrong.join(' | ') || 'nothing'}`);
+  });
+  if (fromGitHub.lens?.problem) throw new Error(`the lens from GitHub: ${fromGitHub.lens.problem}`);
+  passed("a lens released on GitHub shows too: from the blobs the board's pin carries, checked against the release", fromGitHub.state!.columns.map((c) => c.name));
 
   // Weave's own services, which are in the app: the node finds them, and they run on the screen as the others do.
   // Unread counts what waits in a place: a message of Lena's to the phone's person, not opened yet.
