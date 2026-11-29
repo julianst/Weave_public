@@ -2,6 +2,40 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.39.0 · 2026-11-29
+
+- The phone app with a node of its own has its build for iOS: npm run ios:own
+- The phone app's check shows a board through a lens released on GitHub
+- The phone app has Weave's own services in it, and its check shows a board through a lens
+- The phone's own node runs widgets' and lenses' components: on the app's screen, each in a Worker of its own
+- The phone app can be built with a node of its own: the whole WeaveNode on Bare
+- Weave Web has an account's sealed events opened by a Worker of their own, which is ended after
+- A view's frame says where the view's time went, where its person has the browser write down
+- What a browser writes down says how smoothly a view and the page draw, and which sizes a view's canvases have
+- A message asks a browser for what it wrote down: "diagnose?" in the person's own group
+- A view's frame says how many pixels the view holds, where its person has the browser write down
+- Weave Web says how much memory its node and each component take
+- A lens's view writes into what a browser writes down: its console, what held it up, lines of its own
+- Weave Web writes down what a browser says, for its person to send to themselves
+- A lens being made ready is made ready once, however often its board is asked for meanwhile
+- A peer's events are taken in without reading the log or decoding everything for each
+- Guests of a lens: a project's release channel, read by whoever uses its lens on a board elsewhere
+- A group's owner makes its boards in the app: Boards in the group's settings (posts only), and Post on a group's board posts there
+- A hello reads each shared space once, and asks whether a body is held without reading it
+- Connecting says which step took long
+- A blob pushed before the peer was let in waits for that
+- Weave Web keeps what a reading of the whole log gives until something changes
+- The directory reads the log once, pictures are asked for again, files that come late are kept
+- Decoding everything reads the sealed events once, not the whole log for each space
+- Taking events in says which step took long
+- Decoding everything says where its time went
+- Checking gifted keys reads the sealed events once, not the whole log for each key
+- Opening a node says which of its parts took long
+- Weave Web says where unlocking spends its time
+- Handing missed keys reads the rekeys once per round, not the whole log once per space
+- The node's duties say where their time went when they were long, and Weave Web's lock screen says the account is opening
+- Weave Web says what keeps its node busy: slow calls and stretches it didn't come round, in the console
+
 ## v0.38.0 · 2026-11-24
 
 - Sessions by machine: short sentences, and the connect steps as a list (4Vxe)
