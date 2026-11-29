@@ -218,6 +218,14 @@ npm run ios -w @weave/mobile                        # build, then open the iOS p
 
 The first native build downloads bare-kit (about 400 MB, kept in `apps/mobile/plugin/.cache`) and links the worker's native addons into the WeaveWorker plugin (`apps/mobile/plugin`). Android needs Android 10 or later.
 
+Built with `--own`, the app is no companion: the whole node runs on the phone, in the worker, with an account made there or brought with its words, and no computer. Lenses' and widgets' WebAssembly components run in the screen's Workers, and Unread, Spotlight and the GitHub verifier are in the app (so build what Weave ships first). This is not yet tried on a phone.
+
+```bash
+node packages/shipped/build.ts                      # what Weave ships: the app takes its own services from here
+npm run ios:own -w @weave/mobile                    # build with the phone's own node, then open the iOS project in Xcode (on a Mac)
+node apps/mobile/screen-check.ts                    # the same app in a headless Chrome at a phone's size, against another person's node
+```
+
 ## Releases
 
 Every push to `main` and every pull request runs CI on Linux and Windows: type check, tests and the desktop build. A release is cut locally and published by pushing its tag:

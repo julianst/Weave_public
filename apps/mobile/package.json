@@ -9,7 +9,8 @@
     "web": "node build.ts --web && node dev-web.ts",
     "sync": "node build.ts && cap sync",
     "android": "node build.ts && cap sync android && cap open android",
-    "ios": "node build.ts && cap sync ios && cap open ios"
+    "ios": "node build.ts && cap sync ios && cap open ios",
+    "ios:own": "node build.ts --own && cap sync ios && cap open ios"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.3",

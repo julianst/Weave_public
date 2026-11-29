@@ -6,7 +6,7 @@
 // `--web` builds the screens and that test worker, for the browser preview (dev-web.ts).
 // `--own` builds all of it with a node of the phone's own in the worker (build-node.ts), and screens that start as a computer's.
 
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -75,7 +75,12 @@ await Promise.all([
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl' },
   }),
 ]);
-copyFileSync('../desktop/src/renderer/index.html', 'dist/web/index.html');
+// With a node of its own, components run in the screen's Workers (below): where a WebView holds a Worker to its page's
+// policy, the page allows them WebAssembly and their glue, imported from a blob: address, as Weave Web's page does.
+const page = readFileSync('../desktop/src/renderer/index.html', 'utf8');
+const SCRIPTS = "script-src 'self';";
+if (!page.includes(SCRIPTS)) throw new Error("the screens' page names its scripts' sources another way now: see build.ts");
+writeFileSync('dist/web/index.html', own ? page.replace(SCRIPTS, "script-src 'self' 'wasm-unsafe-eval' blob:;") : page);
 
 if (own) {
   // The node's WebAssembly components run on the screen (worklet/host/runtime.ts), each in Weave Web's Worker for them,
