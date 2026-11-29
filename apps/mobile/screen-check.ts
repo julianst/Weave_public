@@ -7,12 +7,14 @@
 // neither touches the public one. CHROME says which browser, if it isn't where Chrome usually is. `--shot file.png`
 // keeps a picture of the end.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import createTestnet from 'hyperdht/testnet.js';
-import { closeOpenStores, loadConfig, resolveHome, saveConfig, WeaveNode } from '@weave/node';
+import { closeOpenStores, linkHandovers, loadConfig, resolveHome, saveConfig, WeaveNode } from '@weave/node';
 import { buildComponent } from '../../packages/node/test/helpers/components.ts';
 import { folderWith, releaseFolder } from '../../packages/node/test/helpers/release.ts';
 import { KIND_ARTIFACT_MIRROR, parseManifest, type Json } from '@weave/core';
@@ -56,6 +58,11 @@ await lena.say({ space: 'Climb', text: 'the rope is in the van' });
 await lena.goOnline();
 const server = spawn(process.execPath, [join(here, 'dev-web.ts'), '--own', '--data', data, '--port', String(PORT), '--bootstrap', `${testnet.bootstrap[0].host}:${testnet.bootstrap[0].port}`], { stdio: process.env.SERVER_LOG ? 'inherit' : 'ignore' });
 const browser = spawn(chrome, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--window-size=390,844', 'about:blank'], { stdio: 'ignore' });
+
+// A second phone, for a person who has Weave on a computer already.
+const second = mkdtempSync(join(tmpdir(), 'weave-phone-second-'));
+let secondServer: ChildProcess | undefined;
+let linkServer: Server | undefined;
 
 let failed: unknown;
 try {
@@ -255,17 +262,42 @@ try {
     writeFileSync(shot, Buffer.from(picture.data, 'base64'));
     passed('a picture of it', shot);
   }
+  // Lena's own phone: linked with a link from her computer, as a browser is, without her words. What the computer
+  // leaves for it waits at a storage node; the phone fetches it itself, and is her from then on.
+  const handovers = linkHandovers(false);
+  linkServer = createServer((req, res) => handovers(req, res, new URL(req.url ?? '/', 'http://here').pathname.slice('/link/'.length)));
+  await new Promise<void>((done) => linkServer!.listen(0, '127.0.0.1', done));
+  const linked = await lena.linkBrowser({ url: `http://127.0.0.1:${(linkServer.address() as AddressInfo).port}`, name: 'iPhone' });
+  const SECOND = `http://127.0.0.1:${PORT + 1}`;
+  secondServer = spawn(process.execPath, [join(here, 'dev-web.ts'), '--own', '--data', second, '--port', String(PORT + 1), '--bootstrap', `${testnet.bootstrap[0].host}:${testnet.bootstrap[0].port}`], { stdio: process.env.SERVER_LOG ? 'inherit' : 'ignore' });
+  await until('the second phone', () => fetch(SECOND).then((r) => r.ok, () => false));
+  await send('Page.navigate', { url: SECOND });
+  await until('its bridge', () => run<boolean>('typeof window.weave === "object" && typeof window.weave.state === "function" && window.weave.ownPhone === true'));
+  await run(`window.weave.restore(${JSON.stringify(`Here is the link: ${linked.link}`)})`);
+  const hers = await run<{ home: string; hasIdentity: boolean }>('window.weave.state()');
+  if (!hers.hasIdentity || hers.home !== 'Lena') throw new Error(`linked, the phone is ${JSON.stringify(hers)}`);
+  const hersRead = await until("her group on her phone", async () => {
+    const texts = await run<string[]>('window.weave.call("messages", "Climb").then((all) => (all.result ?? []).map((m) => m.text))');
+    return texts.includes('the rope is in the van') ? texts.length : undefined;
+  }, 60_000);
+  await run('window.weave.call("say", { space: "Climb", text: "from my own phone" })');
+  await until('her computer reading her phone', async () => (await lena.messages('Climb')).some((m) => m.text === 'from my own phone' && m.by.did === lena.identity.author), 60_000);
+  const again2 = await run<{ error?: string }>(`window.weave.restore(${JSON.stringify(linked.link)}).then(() => ({}), (e) => ({ error: e.message }))`);
+  if (!/account already/.test(again2.error ?? '')) throw new Error(`a second link answered ${JSON.stringify(again2)}`);
+  passed("a phone linked from the person's computer is theirs: it reads their group and writes as them", { messages: hersRead });
   socket.close();
 } catch (error) {
   failed = error;
 } finally {
   browser.kill();
   server.kill();
+  secondServer?.kill();
+  linkServer?.close();
   await lena.close().catch(() => {});
   closeOpenStores();
   await testnet.destroy();
   await sleep(500);
-  for (const dir of [data, profile, lenaDir]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  for (const dir of [data, profile, lenaDir, second, `${data}.device-key`, `${second}.device-key`]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 if (failed) {
   console.error(failed);

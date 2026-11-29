@@ -39,6 +39,8 @@ export interface Bridge {
   init(name: string): Promise<string | undefined>;
   /** Set this computer up from the recovery words; with a backup file (its path), everything it holds comes back too, with no network. */
   restore(words: string, backup?: string): Promise<void>;
+  /** A phone with a node of its own: its account comes with the words, or with a link from one of the person's computers. */
+  ownPhone?: boolean;
   /** Set up a company account: the company's sign-in opens in the browser. Resolves to who was set up. */
   enroll(link: string): Promise<{ name?: string; company?: { name?: string } }>;
   /** Open a room's shared app in its own window. */

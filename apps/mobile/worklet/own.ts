@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
-import { keepReconciling, loadConfig, PHONE_METHODS, resolveHome, saveConfig, useDeviceKey, WeaveNode } from '@weave/node';
+import { keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WeaveNode, type BrowserHandover } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
 import { serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
@@ -31,6 +31,20 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
 
 /** Weave's own services that are in the app, as build.ts listed them (shipped-web.json). */
 declare const WEAVE_PHONE_SHIPPED: string;
+
+/** What a computer left at the storage node for the link it made: there once, for 15 minutes. */
+async function handoverAt(storage: string, secret: Uint8Array): Promise<BrowserHandover> {
+  const res = await fetch(`${storage}/link/${linkToken(secret)}`).catch((error: Error) => {
+    throw new Error(`the link's storage node wasn't reached: ${error.message}`);
+  });
+  if (res.status === 404) throw new Error('this link was opened already, or is older than 15 minutes: make a new one on your computer');
+  if (!res.ok) throw new Error(`the storage node didn't answer (${res.status})`);
+  try {
+    return openLink<BrowserHandover>(secret, await res.text());
+  } catch {
+    throw new Error("that link doesn't open what's there: make a new one on your computer");
+  }
+}
 
 /**
  * Where the node finds what Weave ships: the list, and for each service a small file that stands in for its component,
@@ -134,6 +148,13 @@ export class Own {
       }
       case 'restore': {
         if (this.#node) throw new Error('this phone has an account already');
+        // A link from one of the person's computers (Keys & devices, Link a browser) instead of the words: this phone
+        // gets the key that computer made for it, and the words stay where they are.
+        const link = readBrowserLink(String(message.words ?? ''));
+        if (link) {
+          this.#adopt(await WeaveNode.fromBrowserLink(await handoverAt(link.storage, link.secret), dir));
+          return;
+        }
         const bootstrap = this.#bootstrap;
         const shipped = this.#shipped;
         const beforeOnline = (node: WeaveNode) => {

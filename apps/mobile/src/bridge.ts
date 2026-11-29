@@ -100,7 +100,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /** With a node of its own: the account is the phone's, made here or brought with its words. */
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call'> = {
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone'> = {
+  ownPhone: true,
   async state() {
     const s = await ask<{ hasIdentity: boolean; name?: string; connected: boolean }>('state');
     // No account yet: the screens ask for one, which needs no connection to anything.

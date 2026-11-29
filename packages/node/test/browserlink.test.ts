@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { b64u } from '@weave/core';
-import { closeOpenStores, linkToken, openLink, WeaveNode, type BrowserHandover } from '../src/index.ts';
+import { closeOpenStores, browserLinkUrl, linkToken, openLink, readBrowserLink, WeaveNode, type BrowserHandover } from '../src/index.ts';
 
 /*
  * A browser linked to a person's Weave (docs/web-stage2.md): one of their computers gives it a key of its own, without
@@ -31,6 +31,16 @@ const person = (name: string) => {
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 
 describe('a linked browser', () => {
+  it('reads a pasted link: its storage node (Weave Web’s is elsewhere) and its secret', () => {
+    const secret = new Uint8Array(32).fill(5);
+    const web = readBrowserLink(`Here: ${browserLinkUrl('https://web.martl.io', secret)} (15 minutes)`);
+    expect(web?.storage).toBe('https://storage.martl.io');
+    expect([...web!.secret]).toEqual([...secret]);
+    expect(readBrowserLink(browserLinkUrl('http://127.0.0.1:8790/', secret))?.storage).toBe('http://127.0.0.1:8790');
+    expect(readBrowserLink('abandon ability able about above absent')).toBeUndefined();
+    expect(readBrowserLink('https://web.martl.io/#link=short')).toBeUndefined();
+  });
+
   // The storage node's handovers, as storageserver.ts keeps them.
   const waiting = new Map<string, string>();
   let server: Server;

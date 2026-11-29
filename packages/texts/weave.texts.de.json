@@ -598,6 +598,7 @@
     "onboard.company.signin": "Mit deiner Firma anmelden",
     "onboard.restore.title": "Weave auf diesem Computer wiederherstellen",
     "onboard.restore.done": "Dieser Computer ist jetzt eines deiner Geräte",
+    "phone.restore.intro": "Füg einen Link von deinem Computer ein: Öffne dort Schlüssel & Geräte → Browser → Browser verbinden und kopiere den Link. Er gilt 15 Minuten und einmal, und deine Wörter bleiben, wo sie sind. Oder tipp deine 24 Wiederherstellungswörter ein; dann muss eines deiner Geräte gerade online sein.",
     "onboard.restore.intro": "Tipp deine 24 Wiederherstellungswörter ein. Lass ein anderes deiner Geräte oder einen Freund, der dir folgt, online: dieser Computer holt deine Identität von dort.",
     "onboard.restore.looking": "Suche deine Identität…",
     "onboard.restore": "Wiederherstellen",

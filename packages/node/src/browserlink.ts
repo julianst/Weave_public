@@ -22,5 +22,20 @@ export const linkToken = (secret: Uint8Array): string => b64u.encode(derive(secr
 export const sealLink = (secret: Uint8Array, handover: Json): string => JSON.stringify(seal(derive(secret, 'key'), handover, CONTEXT));
 export const openLink = <T>(secret: Uint8Array, data: string): T => open(derive(secret, 'key'), JSON.parse(data) as Sealed, CONTEXT) as unknown as T;
 
+/** Weave Web's page and the storage node it uses, where a link made for it leaves its handover. */
+export const WEAVE_WEB = { page: 'https://web.martl.io', storage: 'https://storage.martl.io' };
+
+/**
+ * A link as it is pasted (an app that isn't a page takes one too): the storage node its handover waits at, and its
+ * secret. The page's own origin, unless the page is Weave Web's, whose storage node is elsewhere.
+ */
+export function readBrowserLink(text: string): { storage: string; secret: Uint8Array } | undefined {
+  // The origin as text: not every runtime's URL has one to give.
+  const found = /(https?:\/\/[^\s\/#?]+)[^\s#]*#link=([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/.exec(text);
+  if (!found) return undefined;
+  const page = found[1].toLowerCase();
+  return { storage: page === WEAVE_WEB.page ? WEAVE_WEB.storage : page, secret: b64u.decode(found[2]) };
+}
+
 /** The link a browser opens: the storage node's page, with the secret after the #. */
 export const browserLinkUrl = (url: string, secret: Uint8Array): string => `${url.replace(/\/+$/, '')}/#link=${b64u.encode(secret)}`;

@@ -598,6 +598,7 @@
     "onboard.company.signin": "Sign in with your company",
     "onboard.restore.title": "Restore Weave on this computer",
     "onboard.restore.done": "This computer is now one of your devices",
+    "phone.restore.intro": "Paste a link from your computer: there, open Keys & devices → Browsers → Link a browser and copy the link. It works once, for 15 minutes, and your words stay where they are. Or type your 24 recovery words; then one of your devices has to be online right now.",
     "onboard.restore.intro": "Type your 24 recovery words. Keep another of your devices, or a friend who follows you, online: this computer fetches your identity from them.",
     "onboard.restore.looking": "Looking for your identity…",
     "onboard.restore": "Restore",

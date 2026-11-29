@@ -131,7 +131,7 @@ export { loadSpaces, saveSpace, type StoredSpace } from './spacestore.ts';
 export { preopenKeys } from './preopen.ts';
 export { resolveHome, type Home } from './home.ts';
 export { WeaveNode, type Bundle, type BrowserHandover, type RecoveredKeys } from './node.ts';
-export { BROWSER_PREFIX, browserLinkUrl, LINK_MS, linkToken, openLink, sealLink } from './browserlink.ts';
+export { BROWSER_PREFIX, browserLinkUrl, LINK_MS, linkToken, openLink, readBrowserLink, sealLink, WEAVE_WEB } from './browserlink.ts';
 export { KIND_PAGE, KIND_PROFILE, KIND_PUBLIC_PROJECT } from './shared.ts';
 export { DEFAULT_THEME, FONTS, KIND_THEME, PATTERNS, sanitizeTheme, type Theme } from './theme.ts';
 export { StorageNode, swarmNetwork, type StorageNetwork, type StorageNetworks, type StorageOptions } from './storagenode.ts';
