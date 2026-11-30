@@ -874,6 +874,8 @@ menu[role='tablist'] { margin-bottom: 0; }
 .space-head { display: flex; gap: 14px; align-items: center; }
 .space-id { flex: 1; min-width: 0; }
 .space-id h1 { font-family: var(--font); color: var(--accent); }
+/* A long key breaks where the screen ends (a phone's), instead of widening what it is in. */
+code.wraps { overflow-wrap: anywhere; }
 .did { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding: 0 4px; font-size: 10px; margin-bottom: 4px; }
 .space-actions { display: flex; flex-direction: column; gap: 4px; }
 .showcase { display: flex; flex-direction: column; gap: 8px; }

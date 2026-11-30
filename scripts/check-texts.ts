@@ -233,6 +233,20 @@ export function checkTexts(root: string, options: { writeAllowlist?: boolean } =
       errors.push(`packages/texts/weave.texts.${lang}.json: ${(error as Error).message}`);
     }
   }
+  // A phone's wording: only of names the language's package has, and the same ones in every language.
+  const phones = new Map<string, TextPackage>();
+  for (const lang of LANGUAGES) {
+    const at = `packages/texts/weave.texts.phone.${lang}.json`;
+    try {
+      const phone = JSON.parse(readFileSync(join(root, at), 'utf8')) as TextPackage;
+      phones.set(lang, phone);
+      const whole = packages.get(lang);
+      for (const name of Object.keys(phone.names)) if (whole && !(name in whole.names)) errors.push(`${at}: ${name} isn't in the ${lang} package`);
+    } catch (error) {
+      errors.push(`${at}: ${(error as Error).message}`);
+    }
+  }
+  for (const [lang, phone] of phones) for (const name of Object.keys(phones.get('en')?.names ?? {})) if (!(name in phone.names)) errors.push(`packages/texts/weave.texts.phone.${lang}.json lacks ${name}: there it would say "this computer"`);
   const en = packages.get('en');
   if (en) {
     for (const p of checkPackage(en)) errors.push(`en ${p.name ?? ''}: ${p.problem}`);

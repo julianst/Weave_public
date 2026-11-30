@@ -1,0 +1,27 @@
+{
+  "texts": "weave",
+  "lang": "de",
+  "of": "0.25.0",
+  "names": {
+    "onboard.intro": "Dein Hub, deine Schlüssel, deine Freunde. Deine Identität entsteht auf diesem Handy und verlässt es nie.",
+    "onboard.restore.title": "Dein Weave auf dieses Handy holen",
+    "onboard.restore.done": "Dieses Handy ist jetzt eines deiner Geräte",
+    "keys.unprotected": "Deine Schlüssel sind nicht vom Schlüsselspeicher dieses Handys geschützt. Siehe Schlüssel & Geräte.",
+    "keys.unprotected.long": "Deine Schlüssel sind nicht vom Schlüsselspeicher dieses Handys geschützt: Wer an die Dateien der App kommt, kann sie benutzen. Weave hat keinen Schlüsselspeicher gefunden, den es nutzen kann{where}.",
+    "keys.unprotected.system": " auf diesem Handy",
+    "keystore.keychain": "dem Schlüsselbund dieses Handys",
+    "keys.sealed": "Deine Schlüssel sind versiegelt, und der Schlüssel dazu liegt bei {name}: Eine Kopie der Dateien der App lässt sich auf keinem anderen Gerät öffnen.",
+    "keys.computer": "Auf diesem Handy",
+    "keys.other.computer.words": "Um Weave auf einem anderen Gerät zu nutzen, verbinde es von einem deiner Computer aus oder richte es aus deinen Wiederherstellungswörtern ein.",
+    "devices.each.signs": "Jedes Gerät signiert mit seinem eigenen Schlüssel.",
+    "devices.other.words": "Um Weave auf einem anderen Gerät zu nutzen, wähle dort „Ich nutze Weave schon“ und tipp deine Wörter ein.",
+    "post.not.here": "Dieser Beitrag ist nicht auf diesem Handy. Er liegt vielleicht in einer Community oder einem Projekt, in dem du nicht bist, oder er hat dich noch nicht erreicht.",
+    "link.post.not.here": "Dieser Beitrag ist nicht auf diesem Handy. Er liegt vielleicht in einem Projekt oder einer Community, in der du nicht bist.",
+    "link.enroll.taken": "Das ist ein Link zum Einrichten eines Firmenkontos. Dieses Handy hat schon ein Weave-Konto.",
+    "reach.known.about": "Nur Menschen mit deinem Link oder einem gemeinsamen Raum können sich mit deinem Weave auf diesem Handy verbinden. Fremde sehen nur dein öffentliches Profil.",
+    "reach.anyone.about": "Jeder, der dein Weave auf diesem Handy findet, kann sich damit verbinden und alles Öffentliche abrufen, auch das deiner Kontakte. Private Räume und Chats bleiben verschlüsselt.",
+    "copies.no.backup": "Du hast noch kein Backup gespeichert: Ohne die Kopien bei Freunden und auf deinen anderen Geräten liegt die einzige auf diesem Handy.",
+    "door.on": "An: Fremde erreichen dich über deinen Always-on-Node, nicht über dein Weave auf diesem Handy.",
+    "door.info.not": "Was sie nicht erreichen: dein Weave auf diesem Handy. Das bleibt für Menschen mit deinem persönlichen Link und für alle, denen du zurückfolgst."
+  }
+}

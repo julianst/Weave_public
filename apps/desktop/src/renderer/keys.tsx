@@ -462,9 +462,12 @@ export function Onboarding({ onDone }: { onDone(): void }) {
         <input id="welcome-name" required maxLength={40} autoFocus value={name} onChange={(e) => setName(e.target.value)} />
       </div>
       <div className="buttons">
-        <button type="button" onClick={() => setMode('company')}>
-          {t('onboard.company.button')}
-        </button>
+        {/* A company's account is set up on a computer: a phone's own node doesn't sign in to one yet. */}
+        {!bridge.ownPhone && (
+          <button type="button" onClick={() => setMode('company')}>
+            {t('onboard.company.button')}
+          </button>
+        )}
         <button type="button" onClick={() => setMode('restore')}>
           {t('onboard.restore.button')}
         </button>
@@ -1312,7 +1315,7 @@ export function KeysView() {
       <fieldset>
         <legend>{t('identity.legend')}</legend>
         <p className="small">
-          <code>{info.did}</code> <span className="muted">{t('identity.public')}</span>
+          <code className="wraps">{info.did}</code> <span className="muted">{t('identity.public')}</span>
         </p>
         {company ? (
           <p className="small">
@@ -1354,7 +1357,8 @@ export function KeysView() {
           <KeystoreChoice current={status.keystore} />
         </fieldset>
       )}
-      {!web && !company && info.recoverable && <BackupBox last={status?.lastBackup} />}
+      {/* A backup is a file in a folder of the computer's: a phone has no such place to choose yet. */}
+      {!web && !bridge.ownPhone && !company && info.recoverable && <BackupBox last={status?.lastBackup} />}
       {!web && keeping && <CopiesBox keeping={keeping} backedUp={!!status?.lastBackup} />}
       {!web && <WalletBox />}
       {web && <WebAccountBox />}
@@ -1401,7 +1405,7 @@ export function KeysView() {
         </p>
       </fieldset>
       {/* Pairing more phones is for the computer itself; a phone may not. */}
-      {!bridge.phone && !web && <PhonesBox />}
+      {!bridge.phone && !bridge.ownPhone && !web && <PhonesBox />}
       <WhoReaches />
       {/* What needs a computer that stays on, or its programs: not in a browser. */}
       {!web && (

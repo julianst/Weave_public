@@ -35,7 +35,8 @@ function textsFor(setting: LanguageSetting): Texts {
   return makeTexts({
     lang,
     locale: pickLocale(lang, systemLanguages()),
-    packages: packagesFor(lang),
+    // Asked of the window: the first texts are made while this module loads, before the bridge's own has.
+    packages: packagesFor(lang, (window as { weave?: { ownPhone?: boolean } }).weave?.ownPhone ? 'phone' : undefined),
     missing: (name) => console.warn(`no text named ${name}`),
   });
 }

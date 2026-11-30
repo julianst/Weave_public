@@ -1,0 +1,27 @@
+{
+  "texts": "weave",
+  "lang": "en",
+  "of": "0.25.0",
+  "names": {
+    "onboard.intro": "Your hub, your keys, your friends. Your identity is created on this phone and never leaves it.",
+    "onboard.restore.title": "Bring your Weave to this phone",
+    "onboard.restore.done": "This phone is now one of your devices",
+    "keys.unprotected": "Your keys aren't protected by this phone's keystore. See Keys & devices.",
+    "keys.unprotected.long": "Your keys are not protected by this phone's keystore: whoever gets at the app's files can use them. Weave found no keystore it can use{where}.",
+    "keys.unprotected.system": " on this phone",
+    "keystore.keychain": "this phone's Keychain",
+    "keys.sealed": "Your keys are sealed, and the key to them is kept by {name}: a copy of the app's files can't be opened on another device.",
+    "keys.computer": "On this phone",
+    "keys.other.computer.words": "To use Weave on another device, link it from one of your computers or set it up from your recovery words.",
+    "devices.each.signs": "Each device signs with its own key.",
+    "devices.other.words": "To use Weave on another device, choose “I already use Weave” there and type your words.",
+    "post.not.here": "This post isn't on this phone. It may be in a community or project you're not in, or it hasn't reached you yet.",
+    "link.post.not.here": "This post isn't on this phone. It may be in a project or community you're not in.",
+    "link.enroll.taken": "This is a link to set up a company account. This phone has a Weave account already.",
+    "reach.known.about": "Only people with your link or a space you share can connect to your Weave on this phone. Strangers see only your public profile.",
+    "reach.anyone.about": "Whoever finds your Weave on this phone can connect to it and fetch everything public, your contacts' too. Private spaces and chats stay encrypted.",
+    "copies.no.backup": "You haven't saved a backup yet: without the copies at friends and on your other devices, this phone holds the only one.",
+    "door.on": "On: strangers reach you through your always-on node, not through your Weave on this phone.",
+    "door.info.not": "What they can't reach: your Weave on this phone. That stays for people with your personal link and everyone you add back."
+  }
+}
