@@ -121,6 +121,27 @@ describe('large files', () => {
     b.close();
   });
 
+  it('lets go of the oldest chunks it fetched beyond what it keeps, never of what it made', async () => {
+    const a = new LargeFiles(dir()), b = new LargeFiles(dir());
+    const bytes = new Uint8Array(randomBytes(CHUNK * 100));
+    const { ref, root } = make(a, bytes);
+    b.keepFetched = CHUNK * 10;
+    const mine = make(b, new Uint8Array(randomBytes(CHUNK * 3)));
+    const close = connect(node(a), node(b));
+    expect(hex(await b.read(ref, bytes.length, 0, bytes.length - 1))).toBe(hex(bytes));
+    await new Promise((r) => setTimeout(r, 200));
+    const have = b.held(root)!.have;
+    // the last 64 stay (a read may be on them), the oldest went
+    expect(have.length).toBe(64);
+    expect(have[0]).toBe(36);
+    expect(b.held(mine.root)!.have).toEqual([0, 1, 2]);
+    // read again, it comes again
+    expect(hex(await b.read(ref, bytes.length, 0, CHUNK - 1))).toBe(hex(bytes.subarray(0, CHUNK)));
+    close();
+    a.close();
+    b.close();
+  });
+
   it('refuses an upload that is longer or shorter than it said', () => {
     const a = new LargeFiles(dir());
     const id = a.begin(10, 'video/mp4');

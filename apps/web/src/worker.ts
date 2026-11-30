@@ -90,6 +90,8 @@ async function openedAhead(): Promise<void> {
 /** A node that's open does what the daemon has it do on a computer. */
 async function ready(opened: WeaveNode): Promise<void> {
   node = opened;
+  // Videos watched here keep their last 192 MB in the browser (a phone's room is small); what was made here stays.
+  opened.files.keepFetched = 192 * 1024 * 1024;
   // What keeps this Worker busy, said in the console when it was (slow.ts): events taken in, and the node's duties.
   // This Worker is the store's one writer: what a reading of the whole log gives is kept until something changes.
   opened.replica.keepEvents();

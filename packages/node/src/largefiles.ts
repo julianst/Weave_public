@@ -58,6 +58,14 @@ export class LargeFiles implements FileSource {
   takesUnasked?: (from: FilePeer) => boolean;
   /** Told when a file was made here (a browser hands it to its storage node, which others fetch it from). */
   onMade?: (root: string) => void;
+  /**
+   * Bytes of chunks fetched for reading (others' files, not made or handed over here) kept at most: the oldest go first.
+   * A computer keeps them all (it passes them on); a browser keeps a little, its storage node only what is on its way.
+   */
+  keepFetched = Infinity;
+  /** Fetched chunks kept, oldest first, and their bytes. */
+  #fetched: Array<[string, number, number]> = [];
+  #fetchedBytes = 0;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -88,6 +96,18 @@ export class LargeFiles implements FileSource {
     if (!leaves) return undefined;
     const have = existsSync(this.#path(root)) ? (readdirSync(this.#path(root)) as string[]).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => a - b) : [];
     return { chunks: leaves.length, have };
+  }
+
+  /** A fetched chunk kept: the oldest go while there are more than keepFetched (never the last 64, a read may be on them). */
+  #trimFetched(root: string, i: number, size: number): void {
+    if (this.keepFetched === Infinity) return;
+    this.#fetched.push([root, i, size]);
+    this.#fetchedBytes += size;
+    while (this.#fetchedBytes > this.keepFetched && this.#fetched.length > 64) {
+      const [r, j, bytes] = this.#fetched.shift()!;
+      this.#fetchedBytes -= bytes;
+      rmSync(this.#path(r, String(j)), { force: true });
+    }
   }
 
   /** Forget a file: its folder goes. */
@@ -206,12 +226,18 @@ export class LargeFiles implements FileSource {
     if (leaves.length !== n) throw new Error("the file isn't as large as it was said to be");
     const ahead = Array.from({ length: Math.max(0, Math.min(n - 1, last + AHEAD) - last) }, (_, k) => last + 1 + k);
     const need = Array.from({ length: last - first + 1 }, (_, k) => first + k);
-    this.#want(parsed.root, ahead.filter((i) => !this.#has(parsed.root, i)));
-    await Promise.all(need.map((i) => this.#needChunk(parsed.root, i)));
+    // All asked for at once, taken in order: one let go meanwhile (keepFetched) is asked for again.
+    this.#want(parsed.root, [...need, ...ahead].filter((i) => !this.#has(parsed.root, i)));
     const key = b64u.decode(parsed.key);
     const out = new Uint8Array(to - from + 1);
     for (const i of need) {
-      const plain = decryptChunk(key, i, n, this.chunk(parsed.root, i)!);
+      let sealed: Uint8Array | undefined;
+      for (let tries = 0; !sealed && tries < 3; tries++) {
+        await this.#needChunk(parsed.root, i);
+        sealed = this.chunk(parsed.root, i);
+      }
+      if (!sealed) throw new Error("couldn't keep part of that file long enough to read it");
+      const plain = decryptChunk(key, i, n, sealed);
       const start = i * CHUNK;
       const a = Math.max(from, start), b = Math.min(to, start + plain.length - 1);
       out.set(plain.subarray(a - start, b - start + 1), a - from);
@@ -373,7 +399,10 @@ export class LargeFiles implements FileSource {
       if (f) this.#schedule(root);
       return;
     }
-    if (!this.#has(root, i)) this.#keepChunk(root, i, data);
+    if (!this.#has(root, i)) {
+      this.#keepChunk(root, i, data);
+      if (asked) this.#trimFetched(root, i, data.length);
+    }
     if (f) {
       for (const done of f.wanted.get(i) ?? []) done();
       f.wanted.delete(i);

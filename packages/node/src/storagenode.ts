@@ -237,6 +237,8 @@ export class StorageNode {
     const files = new LargeFiles(join(dir, 'files'));
     const account: Account = { file, dir, store, replica, network: undefined as unknown as StorageNetwork, sessions: new Set(), over: false, blobs: new BlobStore(blobDir), blobBytes, asked: new Set(), authors: new Map(), files, fileBytes: files.bytes(), filesAsked: new Map(), owners: new Set() };
     files.takesUnasked = (from) => account.owners.has(from) && !account.over;
+    // What it fetches for its browser is on its way there, not kept: it isn't the account's.
+    files.keepFetched = 0;
     files.onKept = (root, part) => this.#fileKept(account, root, part);
     const wrote = (scope: string, author: Did): boolean => {
       const set = account.authors.get(scope) ?? new Set<Did>();
@@ -374,11 +376,14 @@ export class StorageNode {
   /** A part of a large file kept: counted, and handed to the browser if it asked for it. */
   #fileKept(account: Account, root: string, part: { outboard: Uint8Array } | { i: number; data: Uint8Array }): void {
     const size = 'outboard' in part ? part.outboard.length : part.data.length;
-    account.fileBytes += size;
-    if (account.fileBytes % (8 * 1024 * 1024) < size) this.measure(account.file.id);
     const asked = account.filesAsked.get(root);
     const which = 'outboard' in part ? ('o' as const) : part.i;
-    if (!asked?.delete(which)) return;
+    if (!asked?.delete(which)) {
+      // What its person's browser handed over: the account's own, on its quota.
+      account.fileBytes += size;
+      if (account.fileBytes % (8 * 1024 * 1024) < size) this.measure(account.file.id);
+      return;
+    }
     if (!asked.size) account.filesAsked.delete(root);
     for (const session of account.sessions) {
       if ('outboard' in part) session.pushOutboard(root, part.outboard);
