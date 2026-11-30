@@ -160,3 +160,29 @@ reicht ein Neuladen.
 - `npm run typecheck`, `npm test` und `check:texts`.
 - **Für den Launch:** Das echte Video in einem Test-Raum mit Peterson (Web) und martl (Desktop), erst dann in die
   YC-Gruppe.
+
+## Stand (30.11.2026, Branch `blob-v2`)
+
+Gebaut wie oben, mit drei Abweichungen:
+- **Desktop ohne neue Daemon-Route.** Der Hauptprozess beantwortet `weave-file:` selbst. Er liest über die vorhandene RPC
+  (`fileRange`, 1 MB je Aufruf).
+- **Antworten an den Player halten den ganzen erfragten Bereich**, als Stream, der beim Abspielen nachgelesen wird
+  (`rangeStream`). Chromium fragt eine eigene Adresse (weave-file:, Service Worker) nur einmal und hält eine kürzere
+  Antwort für das Dateiende.
+- **Nur Angesehenes wird nicht ewig behalten** (`keepFetched`): ein Browser behält die letzten 192 MB, ein
+  Speicherknoten nur, was gerade zum Browser unterwegs ist. Beides zählt nicht aufs Kontingent. Selbst Hochgeladenes
+  bleibt.
+
+Geprüft:
+- Unit-Tests: core `files.test.ts`, node `largefiles.test.ts`, die Speicherknoten-Fälle in `storagenode.test.ts`.
+- Die Desktop-App aus dem Worktree: 39-MB-Video in 2,6 s gesendet, spielt ab 20 s und ab 75 s, kein Bild verworfen.
+- `VIDEO=<mp4> node apps/web/browser-check.ts`: In Teilen gemacht, beim Speicherknoten angekommen, vom Service Worker ab
+  15 s abgespielt. Alle 40 Schritte grün.
+
+Offen:
+- iPhone/Safari mit echtem Gerät (über „Weave Diagnose“).
+- Desktop zu Desktop über das echte DHT mit zwei Rechnern.
+- Die Handy-App am Computer (Capacitor) zeigt ein großes Video nur als Karte, ohne Abspielen.
+- „Speichern“ eines großen Videos am Desktop (Download über weave-file:) ist ungeprüft.
+- Ältere Weave-Versionen zeigen die Nachricht ohne Karte.
+- Ein zweiter echter Kanal (Protomux).
