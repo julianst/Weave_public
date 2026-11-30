@@ -476,6 +476,11 @@ export class PeerSession2 implements FilePeer {
     if (this.#filesAreIn) this.#queueBulk({ t: 'fchunk', root, i, data: b64u.encode(data) });
   }
 
+  /** Chunks waiting on the lane, not written yet. */
+  get bulkWaiting(): number {
+    return this.#bulk.length;
+  }
+
   pushOutboard(root: string, packed: Uint8Array): void {
     if (this.#filesAreIn) this.#send({ t: 'fout', root, leaves: b64u.encode(packed) });
   }

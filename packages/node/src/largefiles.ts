@@ -56,6 +56,8 @@ export class LargeFiles implements FileSource {
   onKept?: (root: string, part: { outboard: Uint8Array } | { i: number; data: Uint8Array }) => void;
   /** Whether parts nobody asked for are kept, from this peer (a storage node takes what its person's browser sends). */
   takesUnasked?: (from: FilePeer) => boolean;
+  /** Told when a file was made here (a browser hands it to its storage node, which others fetch it from). */
+  onMade?: (root: string) => void;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -178,10 +180,7 @@ export class LargeFiles implements FileSource {
     if (existsSync(this.#path(root))) rmSync(up.dir, { recursive: true, force: true });
     else renameSync(up.dir, this.#path(root));
     this.#remember(root, up.leaves);
-    if (this.onKept) {
-      this.onKept(root, { outboard: packed });
-      for (let i = 0; i < up.n; i++) this.onKept(root, { i, data: this.chunk(root, i)! });
-    }
+    this.onMade?.(root);
     return { ref: formatFileRef({ root, key: b64u.encode(up.key) }), root, size: up.size, type: up.type };
   }
 
@@ -273,6 +272,24 @@ export class LargeFiles implements FileSource {
     return this.#withTimeout(done, 'part of that file');
   }
 
+  /** Fetch these chunks (and the leaves) with nobody waiting for them here: a storage node, for its person's browser. */
+  want(root: string, chunks: number[]): void {
+    if (!ROOT.test(root)) return;
+    if (!this.#leaves(root)) this.#askOutboard(root);
+    this.#want(root, chunks.filter((i) => !this.#has(root, i)));
+  }
+
+  /** Bytes all files here take on disk. */
+  bytes(): number {
+    if (!existsSync(this.dir)) return 0;
+    let total = 0;
+    for (const name of readdirSync(this.dir) as string[]) {
+      const folder = join(this.dir, name);
+      for (const part of readdirSync(folder) as string[]) total += readFileSync(join(folder, part)).length;
+    }
+    return total;
+  }
+
   /** Chunks to fetch with nobody waiting for them (reading ahead). */
   #want(root: string, chunks: number[]): void {
     if (!chunks.length) return;
@@ -309,6 +326,8 @@ export class LargeFiles implements FileSource {
     const now = Date.now();
     for (const [root, f] of this.#fetching) {
       for (const [i, a] of f.asked) if (now - a.at > CHUNK_MS) f.asked.delete(i);
+      f.none.clear();
+      f.outboardAsked.clear();
       if (f.leaves && !f.wanted.size && !f.asked.size) {
         this.#fetching.delete(root);
         continue;

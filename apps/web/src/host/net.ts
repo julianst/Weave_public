@@ -1,5 +1,5 @@
 import { b64u, blobHash, createIdentity, deliverTag, holdMessage, isWireItemV2, timed, type Did, type Replica, type SigningIdentity } from '@weave/core';
-import { authKey, StorageClient, type BlobSource, type HeldByNode, type PeerSession2, type SpaceAccess, type TextSocket } from '@weave/net/browser';
+import { authKey, StorageClient, type BlobSource, type FileSource, type HeldByNode, type PeerSession2, type SpaceAccess, type TextSocket } from '@weave/net/browser';
 
 export * from '@weave/net/browser';
 
@@ -74,6 +74,13 @@ export const relayTicket = (hours?: number): Promise<string> => withStorage((cli
 
 /** The node's blob store, as far as this uses it. */
 type Blobs = BlobSource & { put(data: Uint8Array): string };
+/** The node's large files, as far as this uses it (packages/node largefiles.ts). */
+type Files = FileSource & { onMade?: (root: string) => void; held(root: string): { chunks: number; have: number[] } | undefined };
+
+/** A large file made here goes to the storage node a few chunks at a time, while the lane takes them. */
+const FILE_LANE = 4;
+/** How far each large file made here got to the storage node: root → chunks sent (the leaves first). */
+export const filesSent = new Map<string, { sent: number; chunks: number }>();
 
 const RETRY_MS = 3000;
 /** Several changes in a row are one new list. */
@@ -94,8 +101,9 @@ export class SwarmNode {
   /** Blobs made here while not connected: they go when it connects. */
   readonly #toSend = new Map<string, Uint8Array>();
   readonly #blobs?: Blobs;
+  readonly #files?: Files;
 
-  constructor(replica: Replica, _options: unknown, blobs?: Blobs, access: SpaceAccess = { spaces: () => [] }) {
+  constructor(replica: Replica, _options: unknown, blobs?: Blobs, access: SpaceAccess = { spaces: () => [] }, files?: Files) {
     this.replica = replica;
     this.#access = access;
     // Who gets a space from the storage node follows its members: a join, an admission, a removal, a new device.
@@ -103,6 +111,16 @@ export class SwarmNode {
       if (!isWireItemV2(record.wire) || record.wire.e.class === 'control') this.#changed();
     });
     this.#blobs = blobs;
+    this.#files = files;
+    // Nobody can ask a closed tab for a video either: a large file made here goes to the storage node, chunk by chunk.
+    if (files) {
+      files.onMade = (root) => {
+        const held = files.held(root);
+        if (!held) return;
+        filesSent.set(root, { sent: 0, chunks: held.chunks });
+        void this.#sendFiles();
+      };
+    }
     current = this;
     if (blobs) {
       // Nobody can ask a closed tab for a picture: what's made here goes to the storage node at once. What came from it doesn't go back.
@@ -175,10 +193,13 @@ export class SwarmNode {
       this.#sent = JSON.stringify(held);
       // Our own storage node, signed in as our account: it may have everything we hold (it can't read it).
       const own: SpaceAccess = Object.create(this.#access, { mayReceive: { value: undefined } });
-      const session = await client.sync(this.replica, own, this.#blobs);
+      const session = await client.sync(this.replica, own, this.#blobs, this.#files);
       this.sessions.add(session);
       for (const [hash, data] of this.#toSend) session.pushBlob(hash, data);
       this.#toSend.clear();
+      // Large files not all handed over yet start again from their leaves (the storage node keeps what it has).
+      for (const [root, state] of filesSent) if (state.sent < state.chunks + 1) filesSent.set(root, { ...state, sent: 0 });
+      void this.#sendFiles();
       link.status?.('connected');
       this.#changed();
     } catch (error) {
@@ -195,6 +216,30 @@ export class SwarmNode {
       this.#retry = undefined;
       void this.#connect();
     }, RETRY_MS);
+  }
+
+  #sendingFiles = false;
+  /** Hand the large files made here to the storage node: the leaves, then the chunks, a few at a time while the lane takes them. */
+  async #sendFiles(): Promise<void> {
+    if (this.#sendingFiles || !this.#files) return;
+    this.#sendingFiles = true;
+    try {
+      for (const [root, state] of filesSent) {
+        while (state.sent < state.chunks + 1) {
+          const [session] = this.sessions;
+          if (!session || this.#closed) return;
+          if (session.bulkWaiting >= FILE_LANE) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            continue;
+          }
+          if (state.sent === 0) session.pushOutboard(root, this.#files.outboard(root)!);
+          else session.pushChunk(root, state.sent - 1, this.#files.chunk(root, state.sent - 1)!);
+          state.sent++;
+        }
+      }
+    } finally {
+      this.#sendingFiles = false;
+    }
   }
 
   #send(hash: string, data: Uint8Array): void {

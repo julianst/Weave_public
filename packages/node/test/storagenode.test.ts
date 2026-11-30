@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { b64u, createIdentity, deliverTag, holdMessage, Replica, sign, spaceTopics, type Did } from '@weave/core';
-import { authKey, duplexPair, PeerSession2, StorageClient, type HeldByNode, type SpaceAccess } from '@weave/net';
+import { authKey, duplexPair, PeerSession2, StorageClient, type FileSource, type HeldByNode, type SpaceAccess } from '@weave/net';
+import { createHash, randomBytes } from 'node:crypto';
+import { CHUNK } from '@weave/core';
 import type { WeaveNode } from '../src/index.ts';
 import { StorageNode, type StorageNetwork } from '../src/storagenode.ts';
 import { textSocket } from '../src/websocket.ts';
@@ -36,13 +38,14 @@ interface Place {
   replica: Replica;
   access: SpaceAccess;
   joined: Set<string>;
+  files?: FileSource;
 }
 
 async function start(dir = mkdtempSync(join(tmpdir(), 'weave-storage-')), quota?: number) {
   dirs.push(dir);
   const places: Place[] = [];
-  const network = (replica: Replica, access: SpaceAccess): StorageNetwork => {
-    const place: Place = { replica, access, joined: new Set() };
+  const network = (replica: Replica, access: SpaceAccess, _blobs: unknown, files?: FileSource): StorageNetwork => {
+    const place: Place = { replica, access, joined: new Set(), files };
     places.push(place);
     return { join: async (t) => void place.joined.add(t), leave: async (t) => void place.joined.delete(t), announce: () => {}, destroy: async () => {} };
   };
@@ -85,10 +88,19 @@ const own = (node: WeaveNode): SpaceAccess => Object.create(node.sessionAccess()
 /** A peer on the network meets the account's place. */
 function meet(place: Place, peer: WeaveNode): () => void {
   const [sa, sb] = duplexPair();
-  const left = new PeerSession2(place.replica, sa, { access: place.access });
-  const right = new PeerSession2(peer.replica, sb, { access: peer.sessionAccess() });
+  const left = new PeerSession2(place.replica, sa, { access: place.access, files: place.files });
+  const right = new PeerSession2(peer.replica, sb, { access: peer.sessionAccess(), files: peer.files });
   return () => (left.close(), right.close());
 }
+
+/** A large file made on a node, as the app makes one. */
+function bigFile(node: WeaveNode, size: number): { ref: string; root: string; bytes: Uint8Array } {
+  const bytes = new Uint8Array(randomBytes(size));
+  const id = node.files.begin(size, 'video/mp4');
+  node.files.append(id, bytes);
+  return { ...node.files.end(id), bytes };
+}
+const hex = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 
 async function group(): Promise<[WeaveNode, WeaveNode]> {
   const [martl, lena] = [person('martl'), person('Lena')];
@@ -179,6 +191,47 @@ describe('a storage node', { timeout: 60_000 }, () => {
     await settle();
     session.close();
     expect((await lena.messages('Climb')).map((m) => m.text)).toContain('the rope is in the van');
+  });
+
+  it("takes a large file from its person's browser, checked, and hands it to peers on the network", async () => {
+    const [martl, lena] = await group();
+    const { node, connect, places } = await start();
+    const account = createIdentity();
+    const client = await connect();
+    await client.register(account, node.invite());
+    await client.hold([heldOf(lena, 'Climb')], vouchOf(lena, client.holder));
+    // the browser (lena) made a video and hands it over: the leaves, then the chunks
+    const file = bigFile(lena, CHUNK * 6 + 99);
+    const session = await client.sync(lena.replica, own(lena), undefined, lena.files);
+    await settle(300);
+    session.pushOutboard(file.root, lena.files.outboard(file.root)!);
+    for (let i = 0; i < 7; i++) session.pushChunk(file.root, i, lena.files.chunk(file.root, i)!);
+    await settle();
+    session.close();
+    // the browser is gone; martl, on the network, reads it from the storage node
+    const leave = meet(places[0], martl);
+    await settle(300);
+    expect(hex(await martl.files.read(file.ref, file.bytes.length, 0, file.bytes.length - 1))).toBe(hex(file.bytes));
+    leave();
+    expect((await (await connect()).signIn(account), true)).toBe(true);
+  });
+
+  it('fetches a large file from the network for its browser, as the browser reads it', async () => {
+    const [martl, lena] = await group();
+    const { node, connect, places } = await start();
+    const account = createIdentity();
+    const client = await connect();
+    await client.register(account, node.invite());
+    await client.hold([heldOf(lena, 'Climb')], vouchOf(lena, client.holder));
+    const file = bigFile(martl, CHUNK * 5);
+    const leave = meet(places[0], martl);
+    const session = await client.sync(lena.replica, own(lena), undefined, lena.files);
+    await settle(300);
+    // the browser's only peer is its storage node, which has nothing of it yet
+    const from = CHUNK * 2 - 10, to = CHUNK * 3 + 10;
+    expect(hex(await lena.files.read(file.ref, file.bytes.length, from, to))).toBe(hex(file.bytes.subarray(from, to + 1)));
+    session.close();
+    leave();
   });
 
   it('comes back after a restart with its accounts, their boxes and their places', async () => {

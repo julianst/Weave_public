@@ -2,8 +2,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { b64u, blobHash, deliverTag, didFromPublicKey, generateKeyPair, holdMessage, isDid, MAX_BLOB, publicKeyFromDid, Replica, sign, verify, type Did } from '@weave/core';
-import { LineChannel, PeerSession2, planMessage, sharedDht, signinMessage, SwarmNode, wsPeerStream, type BlobSource, type HeldSpace, type PeerIdentity, type SpaceAccess, type TextSocket } from '@weave/net';
+import { LineChannel, PeerSession2, planMessage, sharedDht, signinMessage, SwarmNode, wsPeerStream, type BlobSource, type FilePeer, type FileSource, type HeldSpace, type PeerIdentity, type SpaceAccess, type TextSocket } from '@weave/net';
 import { BlobStore } from './blobstore.ts';
+import { LargeFiles } from './largefiles.ts';
 import { SqliteStore } from './sqlitestore.ts';
 import { PlanStore } from './storageplans.ts';
 import type HyperDHT from 'hyperdht';
@@ -64,7 +65,7 @@ export interface StorageNetwork {
  * Where each account goes on the network; `close` ends what they share, after them. `dht`: the DHT node they share, which
  * also carries browsers' connections to websites (relayDht), if this network has one.
  */
-export type StorageNetworks = ((replica: Replica, access: SpaceAccess, blobs: BlobSource) => StorageNetwork) & { close?(): Promise<void>; dht?(): HyperDHT };
+export type StorageNetworks = ((replica: Replica, access: SpaceAccess, blobs: BlobSource, files?: FileSource) => StorageNetwork) & { close?(): Promise<void>; dht?(): HyperDHT };
 
 export interface StorageOptions {
   dir: string;
@@ -131,6 +132,13 @@ interface Account {
   authors: Map<string, Set<Did>>;
   /** Blobs the browser asked for, that the peers are being asked for. */
   asked: Set<string>;
+  /** Large files (blob v2): what the browser made, and what it reads, fetched from the network for it. */
+  files: LargeFiles;
+  fileBytes: number;
+  /** Parts of files the browser asked for that aren't here yet: handed to it when they come ('o' for the leaves). */
+  filesAsked: Map<string, Set<number | 'o'>>;
+  /** The browser's sessions, as file peers: what they send unasked is kept. */
+  owners: Set<FilePeer>;
 }
 
 const tokenHash = (token: string): string => createHash('sha256').update('weave/storage/token/v1').update(token).digest('base64url');
@@ -174,9 +182,9 @@ function validHold(spaces: unknown): HeldRecord[] | undefined {
  */
 export function swarmNetwork(options: { bootstrap?: Array<{ host: string; port: number }> } = {}): StorageNetworks {
   let shared: ReturnType<typeof sharedDht> | undefined;
-  const networks = (replica: Replica, access: SpaceAccess, blobs: BlobSource): StorageNetwork => {
+  const networks = (replica: Replica, access: SpaceAccess, blobs: BlobSource, files?: FileSource): StorageNetwork => {
     shared ??= sharedDht(options);
-    return new SwarmNode(replica, { dht: shared.dht }, blobs, access);
+    return new SwarmNode(replica, { dht: shared.dht }, blobs, access, files);
   };
   return Object.assign(networks, { close: async () => void (await shared?.destroy()), dht: () => (shared ??= sharedDht(options)).dht });
 }
@@ -226,7 +234,10 @@ export class StorageNode {
     const replica = new Replica(store);
     const blobDir = join(dir, 'blobs');
     const blobBytes = existsSync(blobDir) ? readdirSync(blobDir).reduce((n, name) => n + statSync(join(blobDir, name)).size, 0) : 0;
-    const account: Account = { file, dir, store, replica, network: undefined as unknown as StorageNetwork, sessions: new Set(), over: false, blobs: new BlobStore(blobDir), blobBytes, asked: new Set(), authors: new Map() };
+    const files = new LargeFiles(join(dir, 'files'));
+    const account: Account = { file, dir, store, replica, network: undefined as unknown as StorageNetwork, sessions: new Set(), over: false, blobs: new BlobStore(blobDir), blobBytes, asked: new Set(), authors: new Map(), files, fileBytes: files.bytes(), filesAsked: new Map(), owners: new Set() };
+    files.takesUnasked = (from) => account.owners.has(from) && !account.over;
+    files.onKept = (root, part) => this.#fileKept(account, root, part);
     const wrote = (scope: string, author: Did): boolean => {
       const set = account.authors.get(scope) ?? new Set<Did>();
       account.authors.set(scope, set);
@@ -262,6 +273,7 @@ export class StorageNode {
         fromBehind: () => true,
       },
       this.#fromPeers(account),
+      files,
     );
     this.#accounts.set(file.id, account);
     for (const hash of Object.keys(file.boxes)) this.#boxes.set(hash, file.id);
@@ -359,6 +371,51 @@ export class StorageNode {
     };
   }
 
+  /** A part of a large file kept: counted, and handed to the browser if it asked for it. */
+  #fileKept(account: Account, root: string, part: { outboard: Uint8Array } | { i: number; data: Uint8Array }): void {
+    const size = 'outboard' in part ? part.outboard.length : part.data.length;
+    account.fileBytes += size;
+    if (account.fileBytes % (8 * 1024 * 1024) < size) this.measure(account.file.id);
+    const asked = account.filesAsked.get(root);
+    const which = 'outboard' in part ? ('o' as const) : part.i;
+    if (!asked?.delete(which)) return;
+    if (!asked.size) account.filesAsked.delete(root);
+    for (const session of account.sessions) {
+      if ('outboard' in part) session.pushOutboard(root, part.outboard);
+      else session.pushChunk(root, part.i, part.data);
+    }
+  }
+
+  /** Large files as the person's browser sees them: what it hands over is kept (checked), and what isn't here is fetched for it. */
+  #filesForOwner(account: Account): FileSource {
+    const files = account.files;
+    const fetch = (root: string, part: number | 'o'): void => {
+      if (account.over) return;
+      const asked = account.filesAsked.get(root) ?? new Set<number | 'o'>();
+      if (asked.has(part) || asked.size >= 256) return;
+      asked.add(part);
+      account.filesAsked.set(root, asked);
+      files.want(root, part === 'o' ? [] : [part]);
+    };
+    return {
+      outboard: (root) => {
+        const got = files.outboard(root);
+        if (!got) fetch(root, 'o');
+        return got;
+      },
+      chunk: (root, i) => {
+        const got = files.chunk(root, i);
+        if (!got) fetch(root, i);
+        return got;
+      },
+      receiveOutboard: (root, packed, from) => files.receiveOutboard(root, packed, from),
+      receiveChunk: (root, i, data, from) => files.receiveChunk(root, i, data, from),
+      receiveNone: () => {},
+      peerIn: (peer) => void account.owners.add(peer),
+      peerOut: (peer) => void account.owners.delete(peer),
+    };
+  }
+
   #held(account: Account): HeldSpace[] {
     return account.file.spaces.map((s) => ({ space: s.space, keys: s.auths.map((a) => b64u.decode(a)), blind: true as const, ...(s.proof ? { proof: true as const } : {}) }));
   }
@@ -453,7 +510,7 @@ export class StorageNode {
   #usedBy(account: Account): number {
     let used = 0;
     for (const name of readdirSync(account.dir)) if (name.startsWith('log.sqlite')) used += statSync(join(account.dir, name)).size;
-    return used + account.blobBytes;
+    return used + account.blobBytes + account.fileBytes;
   }
 
   /** Look at what an account uses: over its quota it stops collecting, under it again it goes on. */
@@ -490,6 +547,7 @@ export class StorageNode {
     for (const session of account.sessions) session.close();
     await account.network.destroy().catch(() => {});
     account.store.close();
+    account.files.close();
     rmSync(account.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
@@ -722,7 +780,7 @@ export class StorageNode {
           if (used > quota * HARD_LIMIT) return no('this account is over its quota');
           clearTimeout(timer);
           channel.send({ t: 'ok' });
-          const session = new PeerSession2(mine.replica, channel.release(), { access: { spaces: () => this.#held(mine) }, blobs: this.#fromOwner(mine) });
+          const session = new PeerSession2(mine.replica, channel.release(), { access: { spaces: () => this.#held(mine) }, blobs: this.#fromOwner(mine), files: this.#filesForOwner(mine) });
           mine.sessions.add(session);
           stream.on('close', () => mine.sessions.delete(session));
           return;
@@ -757,6 +815,7 @@ export class StorageNode {
       for (const session of account.sessions) session.close();
       await account.network.destroy().catch(() => {});
       account.store.close();
+      account.files.close();
     }
     this.#accounts.clear();
     await this.#options.network.close?.();

@@ -52,6 +52,7 @@ const MAY_USE_NODE = [
   'keyproviders.ts',
   'keystore.ts',
   'keyvaults.ts',
+  'largefiles.ts',
   'lenses.ts',
   'links.ts',
   'live.ts',
