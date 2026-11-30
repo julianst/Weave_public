@@ -1042,8 +1042,10 @@ function Shell() {
   const [barsFolded, setBarsFolded] = useBarsFolded(phone && (inPlace || atHome), routeKey, atHome);
   const bars: Bars = { folded: barsFolded, unfold: () => setBarsFolded(false) };
   const titlePlay = useFoldPlay(barsFolded);
+  // A quick start (#/play/<code>) only passes on to where its link leads: back from there must not lead to it again (it
+  // would go straight back), so it isn't where one came from.
   useEffect(() => {
-    if (!inPlace) rememberOutside(location.hash);
+    if (!inPlace && route[0] !== 'play') rememberOutside(location.hash);
   }, [routeKey]);
   // Focus (windowfill.ts): on the place a link led to, while one stays there (its posts too); elsewhere it ends.
   const [focus, setFocus] = useState(focusedSpace);

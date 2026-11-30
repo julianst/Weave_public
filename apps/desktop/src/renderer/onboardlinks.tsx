@@ -409,13 +409,16 @@ export function openTarget(target: OpenTarget, focus = false): void {
   if (!space) return;
   if (focus) focusOn(space.id, target.kind === 'board' ? target.board : undefined);
   const base = `#/${PREFIX[space.kind] ?? 'p'}/${space.id}`;
-  if (target.kind === 'post' && target.post) return navigate(`#/post/${target.post}`);
-  if (target.kind === 'board' && target.board) return navigate(`${base}/b/${target.board}`);
+  // From a quick start's route (#/play/<code>), which only passes on: it takes its place in the history, so that the
+  // browser's back (a phone's swipe) doesn't land on it and come straight back here.
+  const go = (hash: string) => (location.hash.startsWith('#/play/') ? location.replace(hash) : navigate(hash));
+  if (target.kind === 'post' && target.post) return go(`#/post/${target.post}`);
+  if (target.kind === 'board' && target.board) return go(`${base}/b/${target.board}`);
   if ((target.kind === 'website' || target.play) && space.kind === 'project') {
     if (target.play) playSoon(space.id, target.website);
-    return navigate(`${base}/live`);
+    return go(`${base}/live`);
   }
-  navigate(base);
+  go(base);
 }
 
 /**
