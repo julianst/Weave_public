@@ -418,6 +418,21 @@ let given: string | undefined;
 // The page keeps working without a network. It needs a secure page; everything else stands without it.
 void navigator.serviceWorker?.register('/sw.js').catch((error: Error) => console.warn('no offline start:', error.message));
 
+/**
+ * Large files play through the service worker (/f/, by range): it asks the node in the Worker for the bytes on a port of
+ * their own, which the page hands both ends of: now, when the service worker changes, and when it asks again (stopped in
+ * between, it lost it).
+ */
+const giveFilesPort = (): void => {
+  const sw = navigator.serviceWorker?.controller;
+  if (!sw) return;
+  const channel = new MessageChannel();
+  worker.postMessage({ weave: 'files-port' }, [channel.port1]);
+  sw.postMessage({ weave: 'files-port' }, [channel.port2]);
+};
+navigator.serviceWorker?.addEventListener('controllerchange', giveFilesPort);
+void navigator.serviceWorker?.ready.then(giveFilesPort).catch(() => {});
+
 /** Send what was kept to the person themselves; how many messages that was. */
 const sendDiagnose = async (): Promise<number> => {
   const text = diagnose.text();
@@ -714,6 +729,7 @@ window.weave = {
 // A notification tapped while Weave is open: the service worker says where it leads.
 // One that came while Weave was in front isn't shown (the node here tells it): it's said to the page.
 navigator.serviceWorker?.addEventListener('message', (event: MessageEvent<{ type?: string; open?: unknown; notice?: unknown }>) => {
+  if (event.data?.type === 'weave-files-port?') return giveFilesPort();
   if (event.data?.type === 'weave-push') return void window.dispatchEvent(new CustomEvent('weave-push', { detail: event.data.notice }));
   if (event.data?.type === 'weave-push-failed') return void console.warn('a push could not be shown:', (event.data as { why?: string }).why);
   const open = event.data?.type === 'weave-open' ? event.data.open : undefined;

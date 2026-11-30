@@ -13,7 +13,7 @@ import { ask, attempt, Avatar, loadEmbeds, toast } from './ui.tsx';
 import { Marks } from './marks.tsx';
 import { HintSigns, useHints } from './notify.tsx';
 import { AnnounceCard } from './announce.tsx';
-import { AttachedChip, AttachmentView, fileLine, isImage, MAX_FILE, playable, uploadFile } from './attachments.tsx';
+import { AttachedChip, AttachmentView, fileLine, isImage, MAX_LARGE, playable, uploadFile } from './attachments.tsx';
 import { pastedFile } from './paste.ts';
 import { t, useTexts } from './texts.tsx';
 import { sendWidget, WidgetMessage, WidgetPicker } from './widgets.tsx';
@@ -217,6 +217,7 @@ function Composer({
   // One file per message: picked here, uploaded when sent (shrunk if it is a picture), taken off with ✕ before.
   const [file, setFile] = useState<File>();
   const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState<number>();
   // The + menu: a file or image, or a mini-app (a widget) sent into this chat.
   const [adding, setAdding] = useState<'menu' | 'widget'>();
   useEffect(() => {
@@ -228,7 +229,7 @@ function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const take = (picked: File) => {
     // Pictures shrink before the check; anything else is sent as it is.
-    if (!picked.type.startsWith('image/') && picked.size > MAX_FILE) return void toast(t('file.too.big', { name: picked.name }), 'error');
+    if (!picked.type.startsWith('image/') && picked.size > MAX_LARGE) return void toast(t('file.too.big', { name: picked.name }), 'error');
     setFile(picked);
     area.current?.focus();
   };
@@ -274,8 +275,10 @@ function Composer({
     let attachment: Attachment | undefined;
     if (file) {
       setUploading(true);
-      attachment = await attempt(() => uploadFile(file));
+      setProgress(undefined);
+      attachment = await attempt(() => uploadFile(file, setProgress));
       setUploading(false);
+      setProgress(undefined);
       if (!attachment) return; // the file stays in the composer, the error said why
     }
     setText('');
@@ -345,7 +348,7 @@ function Composer({
           ))}
         </div>
       )}
-      {file && <AttachedChip file={file} uploading={uploading} onRemove={() => setFile(undefined)} />}
+      {file && <AttachedChip file={file} uploading={uploading} progress={progress} onRemove={() => setFile(undefined)} />}
       <div className={`composer${replyTo || file ? ' with-reply' : ''}`}>
         <input ref={fileInput} type="file" hidden onChange={pick} />
         <button className="emoji-btn attach-btn" title={t('msg.attach.more')} aria-haspopup="menu" disabled={uploading} onClick={() => setAdding((a) => (a ? undefined : 'menu'))}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attachmentOf, b64u, CHUNK, checkOutboard, chunkCount, chunkMatches, chunkRange, chunkSize, decryptChunk, encryptChunk, encryptFile, fileKey, formatFileRef, leafOf, MAX_FILE, merkleRoot, packLeaves, parseFileRef } from '../src/index.ts';
+import { attachmentOf, b64u, CHUNK, rangeOf, checkOutboard, chunkCount, chunkMatches, chunkRange, chunkSize, decryptChunk, encryptChunk, encryptFile, fileKey, formatFileRef, leafOf, MAX_FILE, merkleRoot, packLeaves, parseFileRef } from '../src/index.ts';
 
 const bytesOf = (n: number, seed = 1): Uint8Array => {
   const out = new Uint8Array(n);
@@ -66,6 +66,19 @@ describe('large files (blob v2)', () => {
     const file = encryptFile(new Uint8Array(0));
     expect(file.chunks).toHaveLength(1);
     expect(decryptChunk(b64u.decode(file.key), 0, 1, file.chunks[0])).toHaveLength(0);
+  });
+
+  it('give a player the range it asks for, at most so many bytes at once', () => {
+    const size = 1000;
+    expect(rangeOf(undefined, size, 300)).toEqual({ from: 0, to: 299 });
+    expect(rangeOf('bytes=0-1', size, 300)).toEqual({ from: 0, to: 1 });
+    expect(rangeOf('bytes=100-', size, 300)).toEqual({ from: 100, to: 399 });
+    expect(rangeOf('bytes=900-5000', size, 300)).toEqual({ from: 900, to: 999 });
+    expect(rangeOf('bytes=-10', size, 300)).toEqual({ from: 990, to: 999 });
+    expect(rangeOf('bytes=1000-', size, 300)).toBeUndefined();
+    expect(rangeOf('bytes=5-4', size, 300)).toBeUndefined();
+    expect(rangeOf('bytes=0-1,5-6', size, 300)).toBeUndefined();
+    expect(rangeOf('bytes=-', size, 300)).toBeUndefined();
   });
 
   it('are referred to as wfile:, and a chat attachment may be one up to 2 GB', () => {

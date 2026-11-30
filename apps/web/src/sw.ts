@@ -5,7 +5,7 @@
  * release (the services, SQLite, the avatars) come from the cache first. BUILD changes with each build, and old caches go.
  */
 
-export {};
+import { rangeOf } from '@weave/core';
 
 /** What's used of a service worker's scope (the project's types are a page's). */
 interface WorkerEvent {
@@ -127,8 +127,80 @@ pushing.addEventListener('notificationclick', (event) => {
   );
 });
 
+// ---------------------------------------------------------------- large files for players (blob v2)
+// A video in a chat plays from /f/<root>?k=<key>&s=<size>&t=<type>: answered here, by the Range the player asks for,
+// from the node in the page's Worker (over a port the page hands over), never from the network and never cached. The
+// key is in the address only between the page and this worker.
+
+/** So many bytes at most per answer: the player asks again for the rest. */
+const FILE_ANSWER = 2 * 1024 * 1024;
+/** Each page's port to its node's Worker, by the page's client id. */
+const filePorts = new Map<string, MessagePort>();
+const portWaiters = new Map<string, Array<() => void>>();
+const asked = new Map<number, { resolve(bytes: ArrayBuffer): void; reject(error: Error): void }>();
+let askedCount = 0;
+
+interface PortMessage {
+  data?: { weave?: string };
+  ports: readonly MessagePort[];
+  source?: { id?: string } | null;
+}
+(self as unknown as { addEventListener(type: 'message', listener: (event: PortMessage) => void): void }).addEventListener('message', (event) => {
+  const port = event.ports[0];
+  const client = event.source?.id;
+  if (event.data?.weave !== 'files-port' || !port || !client) return;
+  port.onmessage = ({ data }: MessageEvent<{ id: number; bytes?: ArrayBuffer; error?: string }>) => {
+    const waiting = asked.get(data.id);
+    asked.delete(data.id);
+    if (data.bytes) waiting?.resolve(data.bytes);
+    else waiting?.reject(new Error(data.error ?? 'no bytes'));
+  };
+  filePorts.set(client, port);
+  for (const done of portWaiters.get(client) ?? []) done();
+  portWaiters.delete(client);
+});
+
+/** The page's port: the one it gave, or asked for again (this worker was stopped in between and lost it). */
+async function portOf(clientId: string): Promise<MessagePort | undefined> {
+  const known = filePorts.get(clientId);
+  if (known) return known;
+  const clients = (self as unknown as { clients: { get(id: string): Promise<{ postMessage(message: unknown): void } | undefined> } }).clients;
+  const page = clientId ? await clients.get(clientId) : undefined;
+  if (!page) return [...filePorts.values()].at(-1);
+  const given = new Promise<void>((resolve) => portWaiters.set(clientId, [...(portWaiters.get(clientId) ?? []), resolve]));
+  page.postMessage({ type: 'weave-files-port?' });
+  await Promise.race([given, new Promise((resolve) => setTimeout(resolve, 3000))]);
+  return filePorts.get(clientId);
+}
+
+async function fileAnswer(request: Request, url: URL, clientId: string): Promise<Response> {
+  const root = url.pathname.slice(3);
+  const key = url.searchParams.get('k') ?? '';
+  const size = Number(url.searchParams.get('s'));
+  const type = url.searchParams.get('t') ?? 'application/octet-stream';
+  if (!/^[A-Za-z0-9_-]{43}$/.test(root) || !/^[A-Za-z0-9_-]{43}$/.test(key) || !Number.isSafeInteger(size) || size < 0) return new Response('Not here', { status: 404 });
+  const range = rangeOf(request.headers.get('range'), size, FILE_ANSWER);
+  if (!range) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+  const port = await portOf(clientId);
+  if (!port) return new Response('Weave is not open in this tab', { status: 503 });
+  const id = ++askedCount;
+  try {
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      asked.set(id, { resolve, reject });
+      port.postMessage({ id, ref: `wfile:${root}.${key}`, size, from: range.from, to: range.to });
+    });
+    return new Response(bytes, {
+      status: 206,
+      headers: { 'content-type': type, 'content-range': `bytes ${range.from}-${range.to}/${size}`, 'content-length': String(bytes.byteLength), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    });
+  } catch (error) {
+    return new Response((error as Error).message, { status: 504, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/dev/')) return;
+  if (url.pathname.startsWith('/f/')) return event.respondWith(fileAnswer(event.request, url, (event as unknown as { clientId?: string }).clientId ?? ''));
   event.respondWith(answer(event.request, url.pathname));
 });

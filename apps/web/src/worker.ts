@@ -2,7 +2,7 @@ import './host/globals.ts';
 import { b64u, errorToWire, KIND_SEALED, takeSpent, usePreopened, type Preopened, type PreopenWork } from '@weave/core';
 import type { BrowserHandover, WeaveNode } from '@weave/node';
 import { mkdirSync, useFiles, writeFileSync } from './host/fs.ts';
-import { handOnAgain, relayTicket, storageUrl, useStorage, withStorage } from './host/net.ts';
+import { filesSent, handOnAgain, relayTicket, storageUrl, useStorage, withStorage } from './host/net.ts';
 import { useServices } from './host/services.ts';
 import { openStore, useStore } from './host/sqlitestore.ts';
 import { openingFrom, openingFromWords } from './lock.ts';
@@ -20,7 +20,7 @@ import { openWasmDatabase, wipeDatabases } from './wasmdb.ts';
  * is there, and only a way in (create, unlock, arrive) brings up a node.
  */
 
-declare const self: { onmessage: ((event: { data: Call }) => void) | null; postMessage(message: unknown): void };
+declare const self: { onmessage: ((event: { data: Call & { weave?: string }; ports: readonly MessagePort[] }) => void) | null; postMessage(message: unknown, transfer?: Transferable[]): void };
 
 interface Call {
   id: number;
@@ -390,8 +390,28 @@ for (const what of ['error', 'unhandledrejection'] as const)
 // From the Worker's start: what holds it up before the account is open is said too.
 watchBusy(takeSpent);
 
-self.onmessage = async ({ data: { id, method, args } }) => {
+/**
+ * Ranges of large files for the service worker's /f/ (players, by HTTP Range): asked on a port the page hands over,
+ * answered with the bytes (moved, not copied) or why not.
+ */
+function takeFilesPort(port: MessagePort): void {
+  port.onmessage = async ({ data }: MessageEvent<{ id: number; ref: string; size: number; from: number; to: number }>) => {
+    try {
+      if (!node) throw new Error('this account is locked');
+      const bytes = await node.files.read(data.ref, data.size, data.from, data.to);
+      port.postMessage({ id: data.id, bytes: bytes.buffer }, [bytes.buffer]);
+    } catch (error) {
+      port.postMessage({ id: data.id, error: (error as Error).message });
+    }
+  };
+}
+
+self.onmessage = async (event) => {
+  if (event.data?.weave === 'files-port' && event.ports[0]) return takeFilesPort(event.ports[0]);
+  const { id, method, args } = event.data;
   try {
+    // How far a large file made here got to the storage node (host/net.ts): the screen waits for it before sending.
+    if (method === 'fileSent') return self.postMessage({ id, answer: { result: filesSent.get(String(args[0])) ?? null } });
     const own = lifecycle[method] as ((...a: unknown[]) => unknown) | undefined;
     // The account's own steps (opening, unlocking, going online) are named when slow, like the node's calls.
     if (own) return self.postMessage({ id, answer: { result: await called(method, () => own(...args) as Promise<unknown>) } });

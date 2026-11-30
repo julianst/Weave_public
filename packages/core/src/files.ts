@@ -150,3 +150,27 @@ export function parseFileRef(text: unknown): FileRef | undefined {
   const match = typeof text === 'string' ? REF.exec(text.trim()) : null;
   return match ? { root: match[1], key: match[2] } : undefined;
 }
+
+/**
+ * What a player asked for with an HTTP Range header, as bytes from..to (inclusive) of a file of this size, at most `max`
+ * of them (a player asks again for the rest): `bytes=a-b`, `bytes=a-` and `bytes=-n` (the last n). Without a header,
+ * from the start. Undefined when the range lies outside the file (416).
+ */
+export function rangeOf(header: string | null | undefined, size: number, max: number): { from: number; to: number } | undefined {
+  if (size === 0) return undefined;
+  let from = 0;
+  let to = size - 1;
+  const m = header ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
+  if (header && !m) return undefined;
+  if (m) {
+    const [a, b] = [m[1], m[2]];
+    if (a === '' && b === '') return undefined;
+    if (a === '') from = Math.max(0, size - Number(b));
+    else {
+      from = Number(a);
+      if (b !== '') to = Math.min(size - 1, Number(b));
+    }
+  }
+  if (!Number.isSafeInteger(from) || from >= size || to < from) return undefined;
+  return { from, to: Math.min(to, from + max - 1) };
+}

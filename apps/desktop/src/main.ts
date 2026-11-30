@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, shell, Tray } from 'electron';
-import { errorToWire } from '@weave/core';
+import { errorToWire, rangeOf } from '@weave/core';
 import { lensCsp, machinePolicy, resolveHome, type Backend } from '@weave/node/client';
 import { newSession, openSession, pasteBack, rememberFront, showSession, startPasteHelper, watchFront, type Delivered, type Front } from './claudeapp.ts';
 import { hasCommand, macMenu } from './command.ts';
@@ -655,7 +655,39 @@ async function createWindow(): Promise<void> {
  * Boards' client services' views: weave-lens://lens/<release>/<file>, each file from the node (lensFile), shown
  * sandboxed in the board view's frame (lensCsp: no network, or the hosts its member allowed). Standard, so a view's relative addresses resolve.
  */
-protocol.registerSchemesAsPrivileged([{ scheme: 'weave-lens', privileges: { standard: true, secure: true } }]);
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'weave-lens', privileges: { standard: true, secure: true } },
+  // Large files (blob v2) for the players: streamed, by range, so a video seeks without being here whole.
+  { scheme: 'weave-file', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+]);
+
+/** So many bytes at most per answer to a player: it asks again for the rest (and seeking asks for less). */
+const FILE_ANSWER = 2 * 1024 * 1024;
+
+/**
+ * A large file for a player: weave-file://f/<root>?k=<key>&s=<size>&t=<type>, by the Range it asks for (206), from the
+ * node (fileRange, which fetches the chunks from peers as needed). The key stays in this app: the address is only
+ * ever shown to the renderer's own players.
+ */
+async function fileResponse(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const root = url.pathname.split('/')[1] ?? '';
+  const key = url.searchParams.get('k') ?? '';
+  const size = Number(url.searchParams.get('s'));
+  const type = url.searchParams.get('t') ?? 'application/octet-stream';
+  if (request.method !== 'GET' || !daemon || !/^[A-Za-z0-9_-]{43}$/.test(root) || !/^[A-Za-z0-9_-]{43}$/.test(key) || !Number.isSafeInteger(size) || size < 0) return new Response('Not here', { status: 404 });
+  const range = rangeOf(request.headers.get('range'), size, FILE_ANSWER);
+  if (!range) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+  try {
+    const { data } = await daemon.client.fileRange({ ref: `wfile:${root}.${key}`, size, from: range.from, to: range.to });
+    return new Response(Buffer.from(data, 'base64'), {
+      status: 206,
+      headers: { 'content-type': type, 'content-range': `bytes ${range.from}-${range.to}/${size}`, 'content-length': String(range.to - range.from + 1), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    });
+  } catch (error) {
+    return new Response((error as Error).message, { status: 504, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
+}
 
 async function lensResponse(request: Request): Promise<Response> {
   const [, release, ...path] = new URL(request.url).pathname.split('/').map(decodeURIComponent);
@@ -671,6 +703,7 @@ async function lensResponse(request: Request): Promise<Response> {
 app.whenReady().then(async () => {
   if (!primary) return;
   protocol.handle('weave-lens', lensResponse);
+  protocol.handle('weave-file', fileResponse);
   // macOS: the app menu offers to install the `weave` command (Windows' installer puts it on the PATH).
   if (process.platform === 'darwin' && hasCommand()) Menu.setApplicationMenu(Menu.buildFromTemplate(macMenu()));
   // The installer registers the installed app; a development build leaves the link handler alone.

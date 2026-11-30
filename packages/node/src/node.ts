@@ -2245,6 +2245,11 @@ export class WeaveNode implements Backend {
     return this.#content.fileRange(...args);
   }
 
+  /** A node on a computer hands nothing on: others fetch its files from it (Weave Web's Worker answers this itself). */
+  async fileSent(_root: string): Promise<{ sent: number; chunks: number } | null> {
+    return null;
+  }
+
   channels(...args: Parameters<Content['channels']>): ReturnType<Content['channels']> {
     return this.#content.channels(...args);
   }
