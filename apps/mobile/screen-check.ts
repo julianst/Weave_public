@@ -261,6 +261,12 @@ try {
     const picture = (await send('Page.captureScreenshot', { format: 'png' })) as { data: string };
     writeFileSync(shot, Buffer.from(picture.data, 'base64'));
     passed('a picture of it', shot);
+    // And of the screens a phone's own words are on, beside it: where the keys are.
+    for (const [name, hash] of [['keys', '#/keys']] as const) {
+      await run(`location.hash = ${JSON.stringify(hash)}`);
+      await sleep(1500);
+      writeFileSync(shot.replace(/\.png$/, `-${name}.png`), Buffer.from(((await send('Page.captureScreenshot', { format: 'png' })) as { data: string }).data, 'base64'));
+    }
   }
   // Lena's own phone: linked with a link from her computer, as a browser is, without her words. What the computer
   // leaves for it waits at a storage node; the phone fetches it itself, and is her from then on.
@@ -273,6 +279,10 @@ try {
   await until('the second phone', () => fetch(SECOND).then((r) => r.ok, () => false));
   await send('Page.navigate', { url: SECOND });
   await until('its bridge', () => run<boolean>('typeof window.weave === "object" && typeof window.weave.state === "function" && window.weave.ownPhone === true'));
+  if (shot) {
+    await sleep(1500);
+    writeFileSync(shot.replace(/\.png$/, '-welcome.png'), Buffer.from(((await send('Page.captureScreenshot', { format: 'png' })) as { data: string }).data, 'base64'));
+  }
   await run(`window.weave.restore(${JSON.stringify(`Here is the link: ${linked.link}`)})`);
   const hers = await run<{ home: string; hasIdentity: boolean }>('window.weave.state()');
   if (!hers.hasIdentity || hers.home !== 'Lena') throw new Error(`linked, the phone is ${JSON.stringify(hers)}`);
@@ -281,7 +291,13 @@ try {
     return texts.includes('the rope is in the van') ? texts.length : undefined;
   }, 60_000);
   await run('window.weave.call("say", { space: "Climb", text: "from my own phone" })');
-  await until('her computer reading her phone', async () => (await lena.messages('Climb')).some((m) => m.text === 'from my own phone' && m.by.did === lena.identity.author), 60_000);
+  await until('her computer reading her phone', async () => (await lena.messages('Climb')).some((m) => m.text === 'from my own phone' && m.by.did === lena.identity.author), 60_000).catch(async (error: Error) => {
+    // What each side knows of the other, for a run where it didn't arrive.
+    const pick = (st: Record<string, unknown>) => ({ did: st.did, online: st.online, peers: st.peers, topics: (st.topics as unknown[] | undefined)?.length, logs: st.logs });
+    const phone = await run<Record<string, unknown>>('window.weave.call("status").then((a) => a.result ?? a)');
+    const there = await run<string[]>('window.weave.call("messages", "Climb").then((all) => (all.result ?? []).map((m) => m.text))');
+    throw new Error(`${error.message}; the phone: ${JSON.stringify(pick(phone))}, its messages ${JSON.stringify(there)}; her computer: ${JSON.stringify(pick((await lena.status()) as unknown as Record<string, unknown>))}, its messages ${JSON.stringify((await lena.messages('Climb')).map((m) => m.text))}`);
+  });
   const again2 = await run<{ error?: string }>(`window.weave.restore(${JSON.stringify(linked.link)}).then(() => ({}), (e) => ({ error: e.message }))`);
   if (!/account already/.test(again2.error ?? '')) throw new Error(`a second link answered ${JSON.stringify(again2)}`);
   passed("a phone linked from the person's computer is theirs: it reads their group and writes as them", { messages: hersRead });

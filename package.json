@@ -9,6 +9,7 @@
     "apps/*"
   ],
   "scripts": {
+    "postinstall": "node scripts/patch-deps.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "check:texts": "node scripts/check-texts.ts",
