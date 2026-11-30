@@ -162,6 +162,7 @@ import {
   type Enrolling,
 } from './company.ts';
 import { BlobStore } from './blobstore.ts';
+import { LargeFiles } from './largefiles.ts';
 import { releaseApproval, Runtime } from './runtime.ts';
 import { fileAssetOf, Releases, type ArtifactRef as StoredArtifact, type InstallJob } from './artifacts.ts';
 import { Updates } from './update.ts';
@@ -355,6 +356,8 @@ export class WeaveNode implements Backend {
   #spaces = new Map<string, StoredSpace>();
   #swarm?: SwarmNode;
   readonly blobs: BlobStore;
+  /** Large files in chunks (blob v2): videos and the like, fetched as they are read. */
+  readonly files: LargeFiles;
   /** Blob hashes already asked for ahead of time, so each is requested once per run. */
   #prefetched = new Set<string>();
   #releaseLock: () => void;
@@ -998,6 +1001,7 @@ export class WeaveNode implements Backend {
     // A standby server follows the active one and signs nothing: it shares the active one's device key (stage 14).
     if (loadConfig(home).standby) this.#companies.refuseWrites();
     this.blobs = new BlobStore(home.blobs);
+    this.files = new LargeFiles(home.files);
     this.config = loadConfig(home);
     this.#agents = loadAgents(home);
     // Secrets read only now and then (tokens, pairings) are sealed right away, not when first needed.
@@ -1626,7 +1630,7 @@ export class WeaveNode implements Backend {
   /** Connect to peers and join all topics. */
   async goOnline(): Promise<void> {
     if (this.#swarm) return;
-    this.#swarm = new SwarmNode(this.replica, this.config.bootstrap.length ? { bootstrap: this.config.bootstrap } : {}, this.blobs, this.sessionAccess());
+    this.#swarm = new SwarmNode(this.replica, this.config.bootstrap.length ? { bootstrap: this.config.bootstrap } : {}, this.blobs, this.sessionAccess(), this.files);
     await Promise.all(this.topics.map((topic) => this.#swarm!.join(topic, { announce: !this.#looksOnly(topic) })));
     // Reopen the rooms we host that are still open (their keys come from our own secret).
     for (const { room } of this.#website.allRooms()) if (room.open && this.#website.hostedHere(room)) await this.#live.host(room).catch(() => {});
@@ -2223,6 +2227,22 @@ export class WeaveNode implements Backend {
 
   blob(...args: Parameters<Content['blob']>): ReturnType<Content['blob']> {
     return this.#content.blob(...args);
+  }
+
+  fileBegin(...args: Parameters<Content['fileBegin']>): ReturnType<Content['fileBegin']> {
+    return this.#content.fileBegin(...args);
+  }
+
+  fileAppend(...args: Parameters<Content['fileAppend']>): ReturnType<Content['fileAppend']> {
+    return this.#content.fileAppend(...args);
+  }
+
+  fileEnd(...args: Parameters<Content['fileEnd']>): ReturnType<Content['fileEnd']> {
+    return this.#content.fileEnd(...args);
+  }
+
+  fileRange(...args: Parameters<Content['fileRange']>): ReturnType<Content['fileRange']> {
+    return this.#content.fileRange(...args);
   }
 
   channels(...args: Parameters<Content['channels']>): ReturnType<Content['channels']> {

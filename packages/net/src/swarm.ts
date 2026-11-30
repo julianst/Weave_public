@@ -3,6 +3,7 @@ import HyperDHT from 'hyperdht';
 import Hyperswarm, { type Discovery, type HyperswarmOptions } from 'hyperswarm';
 import { utf8, type Replica } from '@weave/core';
 import type { BlobSource } from './session.ts';
+import type { FileSource } from './files.ts';
 import { PeerSession2, type SpaceAccess } from './session2.ts';
 
 /** How long leaving the DHT may take before we go anyway. */
@@ -41,11 +42,11 @@ export class SwarmNode {
   #discoveries = new Map<string, Discovery>();
   #timers: Array<ReturnType<typeof setTimeout>> = [];
 
-  constructor(replica: Replica, options: HyperswarmOptions = {}, blobs?: BlobSource, access: SpaceAccess = { spaces: () => [] }) {
+  constructor(replica: Replica, options: HyperswarmOptions = {}, blobs?: BlobSource, access: SpaceAccess = { spaces: () => [] }, files?: FileSource) {
     this.replica = replica;
     this.swarm = new Hyperswarm(options);
     this.swarm.on('connection', (socket) => {
-      const session = new PeerSession2(replica, socket, { access, blobs });
+      const session = new PeerSession2(replica, socket, { access, blobs, files });
       this.sessions.add(session);
       socket.on('close', () => this.sessions.delete(session));
     });

@@ -2680,6 +2680,14 @@ export interface Backend {
   putFile(input: { data: string; name: string; type: string }): Promise<Attachment>;
   /** An image or file by its wblob: reference, from disk or fetched from peers (fails after a while when nobody online has it); base64. */
   blob(ref: string): Promise<{ data: string; type: string }>;
+  /** Start a large file (up to 2 GB, a video say) to attach to a chat message: its bytes follow with fileAppend. */
+  fileBegin(input: { size: number; type: string }): Promise<{ id: string }>;
+  /** More of a large file being made: base64, at most 1 MB at a time, in order. */
+  fileAppend(input: { id: string; data: string }): Promise<void>;
+  /** The large file made: its wfile: reference, name, size and type, for say's file. */
+  fileEnd(input: { id: string; name: string }): Promise<Attachment>;
+  /** Bytes from..to (inclusive, at most 4 MB) of a large file of this size, base64: from disk, or fetched from peers. */
+  fileRange(input: { ref: string; size: number; from: number; to: number }): Promise<{ data: string }>;
   setMaintainer(input: { project: string; who: string; on: boolean }): Promise<void>;
   /** Invite a whole group into a project; its current members take part right away. */
   inviteGroup(input: { project: string; group: string }): Promise<void>;
@@ -2937,7 +2945,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'addService', 'artifacts', 'catalog', 'catalogArtifact', 'listInCatalog', 'unlistFromCatalog', 'openWebsite', 'services', 'setService', 'removeService', 'serviceProfiles', 'servicesIn', 'shippedServices', 'serviceActions', 'servicePanels', 'serviceLists', 'setServicePolicy', 'setArtifactAccess', 'withdrawArtifact', 'launchWebsite', 'programConsents', 'withdrawProgramConsent', 'releaseFile', 'getArtifactFile', 'artifactFileJob', 'fetchers', 'addFetcher', 'setFetcher', 'removeFetcher', 'keyvaults', 'addKeyvault', 'removeKeyvault', 'addClientApp', 'removeClientApp', 'setupPacks', 'startKeyvaultApp', 'keyvaultOwners', 'finishKeyvaultApp', 'keyvaultReachable', 'removeKeyvaultApp', 'handKeyvault', 'serviceSettings', 'setServiceSetting', 'startServiceSignIn', 'finishServiceSignIn', 'askService', 'serviceRequests', 'platforms', 'accountProof', 'linkAccount', 'startAccountProof', 'finishAccountProof', 'accounts', 'myAccounts',
   'createCommunity', 'community', 'setCommunity', 'setModerator',
   'agentBoards', 'closeBoardToAgents', 'posts', 'post', 'submit', 'confirmCoauthor', 'coauthorRequests', 'editPost', 'deletePost', 'upvote', 'save', 'share', 'boards', 'setBoard', 'curate', 'setBoardLens', 'shareLens', 'boardView', 'boardAction', 'lensFile', 'lensKinds', 'lensSite', 'lensNet', 'allowLensNet', 'allowLensLocation', 'widgetReleases', 'sendWidget', 'widgetView', 'widgetAction', 'approveWidget',
-  'project', 'setProjectPage', 'putBlob', 'putFile', 'blob', 'setMaintainer', 'inviteGroup', 'uninviteGroup', 'setRule', 'admissions', 'admit', 'decline',
+  'project', 'setProjectPage', 'putBlob', 'putFile', 'blob', 'fileBegin', 'fileAppend', 'fileEnd', 'fileRange', 'setMaintainer', 'inviteGroup', 'uninviteGroup', 'setRule', 'admissions', 'admit', 'decline',
   'setEdge', 'social', 'profile', 'setProfile', 'imprint', 'setImprint', 'avatars', 'setSpacePhoto', 'setSessionAvatar', 'directory', 'find', 'contactLink', 'addContact',
   'identityInfo', 'keys', 'revokeKey', 'rotateRoot', 'harnesses', 'connectHarness', 'dismissHarnesses', 'requestPermission', 'requestHand', 'permissionRequests', 'answerPermission', 'openInApp',
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',

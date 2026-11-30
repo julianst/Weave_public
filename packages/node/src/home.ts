@@ -27,6 +27,8 @@ export interface Home {
   config: string;
   logs: string;
   blobs: string;
+  /** Large files (blob v2), a folder each. */
+  files: string;
   daemon: string;
   lock: string;
 }
@@ -42,6 +44,7 @@ export function resolveHome(dir?: string): Home {
     config: join(root, 'config.json'),
     logs: join(root, 'logs'),
     blobs: join(root, 'blobs'),
+    files: join(root, 'files'),
     daemon: join(root, 'daemon.json'),
     lock: join(root, 'node.lock'),
   };

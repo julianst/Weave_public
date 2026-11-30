@@ -22,6 +22,8 @@ export interface WebSocketLimits {
 export interface WebSocketConnection {
   send(text: string): void;
   close(): void;
+  /** Bytes written to the socket that haven't gone out yet. */
+  buffered(): number;
 }
 
 /** Accept an upgrade request as a WebSocket: false (and nothing sent) when it isn't one. */
@@ -134,6 +136,7 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
     send: (text) => {
       if (open) frame(1, Buffer.from(text, 'utf8'));
     },
+    buffered: () => socket.writableLength,
     close: () => {
       if (!open) return;
       frame(8, Buffer.alloc(0));
@@ -152,6 +155,7 @@ export function textSocket(req: IncomingMessage, socket: Duplex, head: Buffer, l
     ws && {
       send: (text) => ws.send(text),
       close: () => ws.close(),
+      buffered: () => ws.buffered(),
       onMessage: (listener) => {
         handle = listener;
         early.splice(0).forEach(listener);

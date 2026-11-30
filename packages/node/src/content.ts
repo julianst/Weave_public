@@ -1,4 +1,4 @@
-import { type Attachment, BLOB_TYPES, type Badge, type BlobType, type BoardType, CHOICES, COMMUNITY_BOARD, type Choice, DEFAULT_CHANNEL, type Did, type Entry, type Grantee, ISSUE_STATUSES, type IssueStatus, type Json, KIND_BOARD, KIND_BOARD_ACCESS, KIND_CHANNEL, KIND_CURATE, KIND_ISSUE, KIND_ISSUE_CLAIM, KIND_ISSUE_STATUS, KIND_MSG, KIND_POST, KIND_POST_COAUTHOR, KIND_POST_DELETE, KIND_POST_EDIT, KIND_PROPOSAL, KIND_PROPOSAL_CLOSE, KIND_REACT, KIND_REPLY, KIND_SAVE, KIND_THREAD, KIND_UPVOTE, KIND_VOTE, KIND_VOTE_DELEGATE, KIND_WIDGET, type KeyFacts, MAX_COAUTHORS, POST_SORTS, type Post, type PostSort, SAVE_MODES, type SaveMode, type SpaceState, TEXT_LIMITS, WeaveError, attachmentOf, blobRefsIn, boardName, boardRulesOf, channelName, channelsOf, closingUpTo, coauthorsOf, decryptBlob, encryptBlob, fileName, formatBlobRef, isDid, isMediaType, issuesOf, mayDo, mayUse, messagesOf, parseBlobRef, postRefOf, postTargetOf, postsOf, proposalsOf, rank, sceneOf, sealFor, threadsOf, tooLong } from '@weave/core';
+import { type Attachment, BLOB_TYPES, type Badge, type BlobType, type BoardType, CHOICES, COMMUNITY_BOARD, type Choice, DEFAULT_CHANNEL, type Did, type Entry, type Grantee, ISSUE_STATUSES, type IssueStatus, type Json, KIND_BOARD, KIND_BOARD_ACCESS, KIND_CHANNEL, KIND_CURATE, KIND_ISSUE, KIND_ISSUE_CLAIM, KIND_ISSUE_STATUS, KIND_MSG, KIND_POST, KIND_POST_COAUTHOR, KIND_POST_DELETE, KIND_POST_EDIT, KIND_PROPOSAL, KIND_PROPOSAL_CLOSE, KIND_REACT, KIND_REPLY, KIND_SAVE, KIND_THREAD, KIND_UPVOTE, KIND_VOTE, KIND_VOTE_DELEGATE, KIND_WIDGET, type KeyFacts, MAX_COAUTHORS, POST_SORTS, type Post, type PostSort, SAVE_MODES, type SaveMode, type SpaceState, TEXT_LIMITS, WeaveError, attachmentOf, blobRefsIn, boardName, boardRulesOf, channelName, channelsOf, closingUpTo, coauthorsOf, decryptBlob, encryptBlob, fileName, formatBlobRef, isDid, MAX_FILE, parseFileRef, isMediaType, issuesOf, mayDo, mayUse, messagesOf, parseBlobRef, postRefOf, postTargetOf, postsOf, proposalsOf, rank, sceneOf, sealFor, threadsOf, tooLong } from '@weave/core';
 import { type Actor, type BoardInfo, type ChannelInfo, type CoauthorRequest, type GranteeInfo, HOME_SOURCES, type InProject, type InSpace, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type PostsQuery, type ProjectInfo, type ProjectPage, type ProposalInfo, type ReplyInfo, type SessionRef, type ThreadInfo, noAgentError } from './backend.ts';
 import type { StoredSpace } from './spacestore.ts';
 import type { Access, Board, BoardRule, EventFields, Inner, Issue, Message, PostTarget, Proposal, SessionStamp, SpaceKind, Thread } from '@weave/core';
@@ -519,6 +519,37 @@ export class Content {
     return { ref: formatBlobRef(ref), name, size: bytes.length, type: input.type };
   }
 
+  // ---------------------------------------------------------------- large files (blob v2: largefiles.ts)
+
+  /** Start a large file (a video, say) of this many bytes; its bytes come with fileAppend, in order. */
+  async fileBegin(input: { size: number; type: string }): Promise<{ id: string }> {
+    if (!isMediaType(input.type)) throw new Error('a file needs a media type, like video/mp4');
+    if (!Number.isSafeInteger(input.size) || input.size < 0 || input.size > MAX_FILE) throw new Error('files are at most 2 GB');
+    return { id: this.node.files.begin(input.size, input.type) };
+  }
+
+  /** More of a large file being made (base64, at most 1 MB at a time), in order. */
+  async fileAppend(input: { id: string; data: string }): Promise<void> {
+    const bytes = new Uint8Array(Buffer.from(input.data, 'base64'));
+    if (bytes.length > 1024 * 1024) throw new Error('at most 1 MB at a time');
+    this.node.files.append(input.id, bytes);
+  }
+
+  /** The large file made, to attach to a chat message (say's file): its wfile: reference, name, size and type. */
+  async fileEnd(input: { id: string; name: string }): Promise<Attachment> {
+    const name = fileName(input.name);
+    if (!name) throw new Error('a file needs a name (no path, at most 200 characters)');
+    const made = this.node.files.end(input.id);
+    return { ref: made.ref, name, size: made.size, type: made.type };
+  }
+
+  /** Bytes from..to (inclusive) of a large file of this size, base64: from disk, or fetched from peers as needed. */
+  async fileRange(input: { ref: string; size: number; from: number; to: number }): Promise<{ data: string }> {
+    if (input.to - input.from >= 4 * 1024 * 1024) throw new Error('at most 4 MB at a time');
+    const bytes = await this.node.files.read(input.ref, input.size, input.from, input.to);
+    return { data: Buffer.from(bytes).toString('base64') };
+  }
+
   async blob(text: string): Promise<{ data: string; type: string }> {
     const ref = parseBlobRef(text);
     if (!ref) throw new Error('not a file reference (wblob:…)');
@@ -589,10 +620,14 @@ export class Content {
   async say(input: { space?: string; as?: string; text?: string; channel?: string; post?: string; replyTo?: string; file?: Attachment; session?: SessionRef }): Promise<MessageInfo> {
     const text = input.text?.trim() ?? '';
     const file = input.file ? attachmentOf({ file: input.file }) : undefined;
-    if (input.file && !file) throw new Error('a file goes with its wblob: reference, a name, its size in bytes and a media type (use putFile)');
+    if (input.file && !file) throw new Error('a file goes with its wblob: reference, a name, its size in bytes and a media type (use putFile; a large file has a wfile: one, from fileBegin)');
     if (!text && !file) throw new Error('a message needs text or a file');
     // The sender holds the blob: that's where the others fetch it from.
-    if (file && !this.node.blobs.has(parseBlobRef(file.ref)!.hash)) throw new Error("that file isn't stored here: upload it first (putFile)");
+    const large = file && parseFileRef(file.ref);
+    if (large) {
+      const held = this.node.files.held(large.root);
+      if (!held || held.have.length !== held.chunks) throw new Error("that file isn't stored here: upload it first (fileBegin, fileAppend, fileEnd)");
+    } else if (file && !this.node.blobs.has(parseBlobRef(file.ref)!.hash)) throw new Error("that file isn't stored here: upload it first (putFile)");
     const body: Record<string, Json> = { text };
     if (file) body.file = { ...file };
     const chat = input.post ? await this.core.chatOf(input.post) : undefined;

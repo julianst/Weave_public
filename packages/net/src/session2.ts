@@ -2,6 +2,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { b64u, canonicalIdV2, timed, compact, expand, holdMessage, idMessage, isDid, isWireItemV2, openRanges, publicKeyFromDid, reconcileStep, reconKey, utf8, verify, verifyEventV2, type Did, type ReconItem, type ReconRange, type Replica, type WeaveEvent, type WireItemV2 } from '@weave/core';
 import type { BlobSource } from './session.ts';
+import { FWANT_MAX, type FilePeer, type FileSource } from './files.ts';
 
 /*
  * Sync protocol v2 (docs/v2-stage1.md): a space's events go only to peers that
@@ -47,6 +48,9 @@ import type { BlobSource } from './session.ts';
  * - `heads` / `events`: v1 logs, whole, as v0.3 sends them; only of keys that
  *   never wrote v2 (frozen history) and root keys (the identity foundation).
  * - `want` / `blob`: blobs by hash, as before.
+ * - `fwant` / `fout` / `fchunk` / `fnone`: large files in chunks (files.ts), between peers that both say
+ *   `features: ['files']`. Chunks go on a lane of their own: one at a time, after what sync has to say, and only
+ *   while the connection takes more.
  * - `keeping? {ids}` → `keeping {streams: {id: tags}}`, `kept? {id}` →
  *   `kept {id, items}`, `drop {id}`: the copies friends hold from before
  *   (keepers, stage 5). Until 6.11.2026 a friend kept wrapped, padded items of
@@ -89,7 +93,11 @@ export type Message2 =
   | { t: 'drop'; id: string }
   | { t: 'open'; spaces: string[] }
   | { t: 'want'; hashes: string[] }
-  | { t: 'blob'; hash: string; data: string };
+  | { t: 'blob'; hash: string; data: string }
+  | { t: 'fwant'; root: string; outboard?: boolean; chunks: number[] }
+  | { t: 'fout'; root: string; leaves: string }
+  | { t: 'fchunk'; root: string; i: number; data: string }
+  | { t: 'fnone'; root: string; chunks: number[]; outboard?: boolean };
 
 /** A space this node holds, with the keys that prove it: the current epoch's first, then the earlier ones, newest first (a peer proving only an earlier one is behind: it gets the rekeys). */
 export interface HeldSpace {
@@ -122,6 +130,8 @@ export interface PeerStream {
   on(event: string, listener: (...args: any[]) => void): unknown;
   write(text: string): unknown;
   destroy(): unknown;
+  /** Bytes written but not sent yet, where the connection can tell (a WebSocket's bufferedAmount). */
+  pressure?(): number;
 }
 
 /** What a session needs to know of the node: which spaces it holds, and where rekey events offered by peers go. */
@@ -192,6 +202,8 @@ export interface KeepAccess {
 }
 
 const MAX_FRAME = 4 * 1024 * 1024;
+/** The chunks' lane waits while a connection holds more than this unsent (bytes). */
+const BULK_PRESSURE = 1024 * 1024;
 /** How many stream ids a keeper reads of one `keeping?`. */
 const MAX_KEEP_IDS = 256;
 const BATCH = 256;
@@ -229,10 +241,11 @@ export const legacyTag = (key: Uint8Array, handshakeHash: Uint8Array): string =>
 /** How a peer's protocol stands to ours: `older` peers get the farewell and nothing else; `newer` ones speak ours to us, and our person should update. */
 export type PeerStanding = 'current' | 'older' | 'newer';
 
-export class PeerSession2 {
+export class PeerSession2 implements FilePeer {
   readonly replica: Replica;
   readonly stream: PeerStream;
   readonly blobs?: BlobSource;
+  readonly files?: FileSource;
   readonly #access: SpaceAccess;
   readonly #handshakeHash: Uint8Array;
   /** Our end of the connection, and the peer's: we tag as ours, and expect theirs. */
@@ -291,11 +304,12 @@ export class PeerSession2 {
   #unsubscribe: () => void;
   #closed = false;
 
-  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; neg?: boolean }) {
+  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; files?: FileSource; neg?: boolean }) {
     this.replica = replica;
     this.neg = options.neg !== false;
     this.stream = stream;
     this.blobs = options.blobs;
+    this.files = options.files;
     this.#access = options.access;
     this.#admitted = !options.access.firewall;
     if (!this.#admitted) this.#shared = new Set();
@@ -324,6 +338,7 @@ export class PeerSession2 {
 
   /** What a peer we let in gets first: our v1 heads (v0.3 peers start from them) and the blobs we're after. */
   #welcome(): void {
+    this.#filesIn();
     this.#send({ t: 'heads', heads: this.#v1Heads() });
     const wanted = this.blobs?.wanted() ?? [];
     if (wanted.length) this.want(wanted);
@@ -407,7 +422,8 @@ export class PeerSession2 {
     if (this.#peerVersion !== null && !this.#speaks()) return;
     const tags = this.#access.spaces().flatMap((held) => held.keys.map((key) => this.#tag(held, key, this.#role)));
     const id = this.#ourId();
-    this.#send({ t: 'hello', v: WIRE_VERSION, tags, ...(this.neg ? { features: ['neg'] } : {}), ...(id ? { id } : {}) });
+    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : [])];
+    this.#send({ t: 'hello', v: WIRE_VERSION, tags, ...(features.length ? { features } : {}), ...(id ? { id } : {}) });
     // Spaces new here may be ones the peer already said it holds.
     if (this.#peerTags) this.#hello(this.#peerTags);
   }
@@ -439,9 +455,98 @@ export class PeerSession2 {
   /** Blobs to push once the peer is let in. */
   #toPush = new Map<string, Uint8Array>();
 
+  // ---------------------------------------------------------------- large files (files.ts)
+
+  /** The peer speaks files (its hello said so), and it was told it is in (FileSource.peerIn). */
+  #peerFiles = false;
+  #filesAreIn = false;
+  #filesIn(): void {
+    if (this.#filesAreIn || !this.#peerFiles || !this.#admitted || this.#closed || !this.files) return;
+    this.#filesAreIn = true;
+    this.files.peerIn(this);
+  }
+
+  fileWant(root: string, outboard: boolean, chunks: number[]): void {
+    if (!this.#filesAreIn || (!outboard && !chunks.length)) return;
+    if (!chunks.length) return this.#send({ t: 'fwant', root, outboard: true, chunks: [] });
+    for (let at = 0; at < chunks.length; at += FWANT_MAX) this.#send({ t: 'fwant', root, ...(outboard && at === 0 ? { outboard: true } : {}), chunks: chunks.slice(at, at + FWANT_MAX) });
+  }
+
+  pushChunk(root: string, i: number, data: Uint8Array): void {
+    if (this.#filesAreIn) this.#queueBulk({ t: 'fchunk', root, i, data: b64u.encode(data) });
+  }
+
+  pushOutboard(root: string, packed: Uint8Array): void {
+    if (this.#filesAreIn) this.#send({ t: 'fout', root, leaves: b64u.encode(packed) });
+  }
+
+  #fileMessage(m: Extract<Message2, { t: 'fwant' | 'fout' | 'fchunk' | 'fnone' }>): void {
+    const files = this.files!;
+    if (typeof m.root !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(m.root)) return;
+    const indexes = (v: unknown): number[] => (Array.isArray(v) ? v.slice(0, FWANT_MAX).filter((i): i is number => Number.isSafeInteger(i) && i >= 0) : []);
+    switch (m.t) {
+      case 'fwant': {
+        const missing: number[] = [];
+        let noOutboard = false;
+        if (m.outboard) {
+          const packed = files.outboard(m.root);
+          if (packed) this.#send({ t: 'fout', root: m.root, leaves: b64u.encode(packed) });
+          else noOutboard = true;
+        }
+        for (const i of indexes(m.chunks)) {
+          const data = files.chunk(m.root, i);
+          if (data) this.#queueBulk({ t: 'fchunk', root: m.root, i, data: b64u.encode(data) });
+          else missing.push(i);
+        }
+        if (missing.length || noOutboard) this.#send({ t: 'fnone', root: m.root, chunks: missing, ...(noOutboard ? { outboard: true } : {}) });
+        break;
+      }
+      case 'fout':
+        if (typeof m.leaves === 'string') files.receiveOutboard(m.root, b64u.decode(m.leaves), this);
+        break;
+      case 'fchunk':
+        if (Number.isSafeInteger(m.i) && m.i >= 0 && typeof m.data === 'string') files.receiveChunk(m.root, m.i, b64u.decode(m.data), this);
+        break;
+      case 'fnone':
+        files.receiveNone(m.root, indexes(m.chunks), m.outboard === true, this);
+        break;
+    }
+  }
+
+  /** The chunks' lane: written one at a time, each after what came before it had a turn, while the connection takes more. */
+  #bulk: string[] = [];
+  #bulkBusy = false;
+  #queueBulk(message: Message2): void {
+    if (this.#closed) return;
+    this.#bulk.push(JSON.stringify(message) + '\n');
+    this.#pumpBulk();
+  }
+  #pumpBulk(): void {
+    if (this.#bulkBusy || this.#closed || !this.#bulk.length) return;
+    this.#bulkBusy = true;
+    const go = () => {
+      this.#bulkBusy = false;
+      if (this.#closed || !this.#bulk.length) return;
+      // A WebSocket that hasn't sent what it has: wait a little and look again.
+      if ((this.stream.pressure?.() ?? 0) > BULK_PRESSURE) {
+        this.#bulkBusy = true;
+        setTimeout(go, 15);
+        return;
+      }
+      const more = this.stream.write(this.#bulk.shift()!);
+      this.#bulkBusy = true;
+      // A stream that said "enough" (write gave false) goes on when it drained; otherwise after the next turn.
+      if (more === false && typeof (this.stream as { once?: unknown }).once === 'function') (this.stream as unknown as { once(e: string, f: () => void): void }).once('drain', go);
+      else setTimeout(go, 0);
+    };
+    setTimeout(go, 0);
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#bulk.length = 0;
+    if (this.#filesAreIn) this.files?.peerOut(this);
     if (this.#keepSoon) clearTimeout(this.#keepSoon);
     if (this.#recheckSoon) clearTimeout(this.#recheckSoon);
     this.#unsubscribe();
@@ -496,6 +601,8 @@ export class PeerSession2 {
         if (v > WIRE_VERSION) this.#peerNewer = true;
         if (v2 && Array.isArray(message.tags)) {
           this.#peerNeg = this.neg && Array.isArray(message.features) && message.features.includes('neg');
+          this.#peerFiles = !!this.files && Array.isArray(message.features) && message.features.includes('files');
+          this.#filesIn();
           this.#peerId = this.#theirId(message.id);
           this.#hello(message.tags, v === WIRE_VERSION);
         }
@@ -674,6 +781,12 @@ export class PeerSession2 {
         break;
       case 'blob':
         if (serves && typeof message.hash === 'string' && typeof message.data === 'string' && this.blobs) this.blobs.receive(message.hash, b64u.decode(message.data));
+        break;
+      case 'fwant':
+      case 'fout':
+      case 'fchunk':
+      case 'fnone':
+        if (v2 && this.#peerFiles) this.#fileMessage(message);
         break;
     }
   }

@@ -28,6 +28,8 @@ export interface TextSocket {
   /** Called once, with what to do with each text message. What arrived before is the carrier's to hold or hand on. */
   onMessage(handle: (text: string) => void): void;
   onClose(handle: () => void): void;
+  /** Bytes given to send() that haven't gone out yet (the browser's bufferedAmount), where the socket tells. */
+  buffered?(): number;
 }
 
 class WsPeerStream implements PeerStream {
@@ -64,6 +66,10 @@ class WsPeerStream implements PeerStream {
       this.#socket.send(text.slice(at, end));
       at = end;
     }
+  }
+
+  pressure(): number {
+    return this.#socket.buffered?.() ?? 0;
   }
 
   destroy(): void {

@@ -48,6 +48,7 @@ export function socketTo(url: string): Promise<TextSocket> {
       resolve({
         send: (text) => ws.send(text),
         close: () => ws.close(),
+        buffered: () => ws.bufferedAmount,
         onMessage: (handle) => ws.addEventListener('message', (e) => handle(String(e.data))),
         onClose: (handle) => ws.addEventListener('close', () => handle()),
       }),
