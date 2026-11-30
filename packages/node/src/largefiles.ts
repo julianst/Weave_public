@@ -252,7 +252,8 @@ export class LargeFiles implements FileSource {
   #state(root: string): Fetching {
     let f = this.#fetching.get(root);
     if (!f) {
-      f = { outboardWaiters: [], outboardAsked: new Set(), wanted: new Map(), asked: new Map(), none: new Map() };
+      // Leaves already here (fetched before, and its state let go since) are its leaves: asked for again, they'd be turned away.
+      f = { leaves: this.#leaves(root), outboardWaiters: [], outboardAsked: new Set(), wanted: new Map(), asked: new Map(), none: new Map() };
       this.#fetching.set(root, f);
       this.#timer ??= setInterval(() => this.#sweep(), 2000);
       (this.#timer as { unref?: () => void }).unref?.();
@@ -373,7 +374,16 @@ export class LargeFiles implements FileSource {
     if (!ROOT.test(root)) return;
     const f = this.#fetching.get(root);
     if (!f && !this.takesUnasked?.(from)) return;
-    if (f?.leaves || this.outboard(root)) return;
+    if (f?.leaves) return;
+    const here = this.#leaves(root);
+    if (here) {
+      if (f) {
+        f.leaves = here;
+        for (const done of f.outboardWaiters.splice(0)) done();
+        this.#schedule(root);
+      }
+      return;
+    }
     const leaves = checkOutboard(root, packed);
     if (!leaves) return;
     this.#keepOutboard(root, packed);

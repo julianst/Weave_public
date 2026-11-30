@@ -142,6 +142,28 @@ describe('large files', () => {
     b.close();
   });
 
+  it('fetches again after it let go of a file it had fetched the leaves of (a storage node for its browser, a second play)', async () => {
+    const a = new LargeFiles(dir()), b = new LargeFiles(dir());
+    const bytes = new Uint8Array(randomBytes(CHUNK * 8));
+    const { ref, root } = make(a, bytes);
+    const close = connect(node(a), node(b));
+    // only the leaves, as a storage node asks for them first
+    b.want(root, []);
+    for (let i = 0; i < 100 && !b.outboard(root); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(b.outboard(root)).toBeDefined();
+    // the sweep lets go of what it was fetching (nothing wanted any more)
+    await new Promise((r) => setTimeout(r, 2300));
+    b.want(root, [3]);
+    for (let i = 0; i < 200 && !b.chunk(root, 3); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(b.chunk(root, 3)).toEqual(a.chunk(root, 3));
+    // and a read after the sweep too
+    await new Promise((r) => setTimeout(r, 2300));
+    expect(hex(await b.read(ref, bytes.length, CHUNK * 6, CHUNK * 6 + 99))).toBe(hex(bytes.subarray(CHUNK * 6, CHUNK * 6 + 100)));
+    close();
+    a.close();
+    b.close();
+  }, 15_000);
+
   it('refuses an upload that is longer or shorter than it said', () => {
     const a = new LargeFiles(dir());
     const id = a.begin(10, 'video/mp4');
