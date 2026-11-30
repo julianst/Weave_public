@@ -117,6 +117,45 @@ try {
   await appUp();
   if (await run<boolean>(`!!document.querySelector('.notice.alarm')`)) throw new Error('no passkey was made');
   passed('a passkey with PRF makes an account and opens it at once');
+  // A large file (blob v2): a video made here in pieces, handed on to the storage node, and played by range from the
+  // service worker's /f/, moved to the middle. VIDEO: an mp4 to use (else this step is left out).
+  if (process.env.VIDEO) {
+    const { readFileSync } = await import('node:fs');
+    const video = readFileSync(process.env.VIDEO);
+    const begun = await call<{ id: string }>('fileBegin', { size: video.length, type: 'video/mp4' });
+    if (!begun.result) throw new Error(`fileBegin: ${begun.error}`);
+    for (let at = 0; at < video.length; at += 768 * 1024) {
+      const appended = await call('fileAppend', { id: begun.result.id, data: video.subarray(at, at + 768 * 1024).toString('base64') });
+      if (appended.error) throw new Error(`fileAppend: ${appended.error}`);
+    }
+    const made = await call<{ ref: string; size: number; type: string }>('fileEnd', { id: begun.result.id, name: 'launch.mp4' });
+    if (!made.result) throw new Error(`fileEnd: ${made.error}`);
+    const [root, key] = made.result.ref.slice(6).split('.');
+    const sent = await until('the video at the storage node', async () => {
+      const s = (await call<{ sent: number; chunks: number }>('fileSent', root)).result;
+      return s && s.sent >= s.chunks + 1 && s;
+    }, 60_000);
+    passed('a large file is made in pieces and handed on to the storage node', sent);
+    const played = await run<Record<string, unknown>>(`(async () => {
+      await until(() => navigator.serviceWorker.controller);
+      const v = document.createElement('video');
+      v.muted = true; v.preload = 'metadata'; v.src = '/f/${root}?k=${key}&s=${video.length}&t=video%2Fmp4';
+      document.body.append(v);
+      await new Promise((r, j) => { v.addEventListener('loadedmetadata', r, { once: true }); v.addEventListener('error', () => j(new Error('video error ' + (v.error && v.error.code))), { once: true }); setTimeout(() => j(new Error('no metadata')), 20000); });
+      v.currentTime = 15;
+      await new Promise((r) => v.addEventListener('seeked', r, { once: true }));
+      await v.play();
+      const samples = [];
+      for (let i = 0; i < 4; i++) { samples.push(+v.currentTime.toFixed(2)); await new Promise((r) => setTimeout(r, 1000)); }
+      const q = v.getVideoPlaybackQuality();
+      v.remove();
+      return { duration: v.duration, samples, size: [v.videoWidth, v.videoHeight], dropped: q.droppedVideoFrames };
+      async function until(ok) { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); }
+    })()`);
+    const samples = played.samples as number[];
+    if (!(samples[0] >= 15 && samples[3] > samples[0] + 2)) throw new Error(`the video didn't play from where it was moved to: ${JSON.stringify(played)}`);
+    passed('the service worker plays it by range, from where it was moved to', played);
+  }
   await run(`location.hash = '#/keys'`);
   await until('the words waiting', () => run<boolean>(`!!document.querySelector('#later-words button.default')`));
   await run(`document.querySelector('#later-words button.default').click()`);
