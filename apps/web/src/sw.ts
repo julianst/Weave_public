@@ -5,7 +5,7 @@
  * release (the services, SQLite, the avatars) come from the cache first. BUILD changes with each build, and old caches go.
  */
 
-import { rangeOf } from '@weave/core';
+import { rangeOf, rangeStream } from '@weave/core';
 
 /** What's used of a service worker's scope (the project's types are a page's). */
 interface WorkerEvent {
@@ -132,8 +132,8 @@ pushing.addEventListener('notificationclick', (event) => {
 // from the node in the page's Worker (over a port the page hands over), never from the network and never cached. The
 // key is in the address only between the page and this worker.
 
-/** So many bytes at most per answer: the player asks again for the rest. */
-const FILE_ANSWER = 2 * 1024 * 1024;
+/** A player's range is read from the node so many bytes at a time, as it plays. */
+const FILE_PIECE = 1024 * 1024;
 /** Each page's port to its node's Worker, by the page's client id. */
 const filePorts = new Map<string, MessagePort>();
 const portWaiters = new Map<string, Array<() => void>>();
@@ -179,19 +179,23 @@ async function fileAnswer(request: Request, url: URL, clientId: string): Promise
   const size = Number(url.searchParams.get('s'));
   const type = url.searchParams.get('t') ?? 'application/octet-stream';
   if (!/^[A-Za-z0-9_-]{43}$/.test(root) || !/^[A-Za-z0-9_-]{43}$/.test(key) || !Number.isSafeInteger(size) || size < 0) return new Response('Not here', { status: 404 });
-  const range = rangeOf(request.headers.get('range'), size, FILE_ANSWER);
+  const range = rangeOf(request.headers.get('range'), size, size);
   if (!range) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
   const port = await portOf(clientId);
   if (!port) return new Response('Weave is not open in this tab', { status: 503 });
-  const id = ++askedCount;
-  try {
-    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+  const read = (from: number, to: number): Promise<Uint8Array> => {
+    const id = ++askedCount;
+    return new Promise<ArrayBuffer>((resolve, reject) => {
       asked.set(id, { resolve, reject });
-      port.postMessage({ id, ref: `wfile:${root}.${key}`, size, from: range.from, to: range.to });
-    });
-    return new Response(bytes, {
+      port.postMessage({ id, ref: `wfile:${root}.${key}`, size, from, to });
+    }).then((bytes) => new Uint8Array(bytes));
+  };
+  try {
+    // All of what it asked for, read a piece at a time as the player takes it.
+    const body = await rangeStream(read, range.from, range.to, FILE_PIECE);
+    return new Response(body, {
       status: 206,
-      headers: { 'content-type': type, 'content-range': `bytes ${range.from}-${range.to}/${size}`, 'content-length': String(bytes.byteLength), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+      headers: { 'content-type': type, 'content-range': `bytes ${range.from}-${range.to}/${size}`, 'content-length': String(range.to - range.from + 1), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
     });
   } catch (error) {
     return new Response((error as Error).message, { status: 504, headers: { 'content-type': 'text/plain; charset=utf-8' } });

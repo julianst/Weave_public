@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, shell, Tray } from 'electron';
-import { errorToWire, rangeOf } from '@weave/core';
+import { errorToWire, rangeOf, rangeStream } from '@weave/core';
 import { lensCsp, machinePolicy, resolveHome, type Backend } from '@weave/node/client';
 import { newSession, openSession, pasteBack, rememberFront, showSession, startPasteHelper, watchFront, type Delivered, type Front } from './claudeapp.ts';
 import { hasCommand, macMenu } from './command.ts';
@@ -661,8 +661,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'weave-file', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
 ]);
 
-/** So many bytes at most per answer to a player: it asks again for the rest (and seeking asks for less). */
-const FILE_ANSWER = 2 * 1024 * 1024;
+/** A player's range is read from the node so many bytes at a time, as it plays. */
+const FILE_PIECE = 1024 * 1024;
 
 /**
  * A large file for a player: weave-file://f/<root>?k=<key>&s=<size>&t=<type>, by the Range it asks for (206), from the
@@ -676,11 +676,13 @@ async function fileResponse(request: Request): Promise<Response> {
   const size = Number(url.searchParams.get('s'));
   const type = url.searchParams.get('t') ?? 'application/octet-stream';
   if (request.method !== 'GET' || !daemon || !/^[A-Za-z0-9_-]{43}$/.test(root) || !/^[A-Za-z0-9_-]{43}$/.test(key) || !Number.isSafeInteger(size) || size < 0) return new Response('Not here', { status: 404 });
-  const range = rangeOf(request.headers.get('range'), size, FILE_ANSWER);
+  const range = rangeOf(request.headers.get('range'), size, size);
   if (!range) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+  const client = daemon.client;
   try {
-    const { data } = await daemon.client.fileRange({ ref: `wfile:${root}.${key}`, size, from: range.from, to: range.to });
-    return new Response(Buffer.from(data, 'base64'), {
+    // All of what it asked for, read a piece at a time as the player takes it.
+    const body = await rangeStream(async (from, to) => new Uint8Array(Buffer.from((await client.fileRange({ ref: `wfile:${root}.${key}`, size, from, to })).data, 'base64')), range.from, range.to, FILE_PIECE);
+    return new Response(body, {
       status: 206,
       headers: { 'content-type': type, 'content-range': `bytes ${range.from}-${range.to}/${size}`, 'content-length': String(range.to - range.from + 1), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
     });

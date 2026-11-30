@@ -152,9 +152,40 @@ export function parseFileRef(text: unknown): FileRef | undefined {
 }
 
 /**
+ * The bytes from..to (inclusive) of a large file for a player, as a stream that reads `piece` bytes at a time when the
+ * player takes them: the first piece is read before this returns (so a file that can't be had fails at once), the rest
+ * as it goes. A player of a page's own address (weave-file:, a service worker's answer) asks once for all it wants and
+ * reads that as it plays: the answer must hold all of it, and a stream holds it without having it.
+ */
+export async function rangeStream(read: (from: number, to: number) => Promise<Uint8Array>, from: number, to: number, piece = 1024 * 1024): Promise<ReadableStream<Uint8Array>> {
+  let at = from;
+  const next = async (): Promise<Uint8Array | undefined> => {
+    if (at > to) return undefined;
+    const end = Math.min(to, at + piece - 1);
+    const bytes = await read(at, end);
+    at = end + 1;
+    return bytes;
+  };
+  const first = await next();
+  let given = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const bytes = given ? await next() : first;
+        given = true;
+        if (bytes) controller.enqueue(bytes);
+        else controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
+}
+
+/**
  * What a player asked for with an HTTP Range header, as bytes from..to (inclusive) of a file of this size, at most `max`
- * of them (a player asks again for the rest): `bytes=a-b`, `bytes=a-` and `bytes=-n` (the last n). Without a header,
- * from the start. Undefined when the range lies outside the file (416).
+ * of them: `bytes=a-b`, `bytes=a-` and `bytes=-n` (the last n). Without a header, from the start. Undefined when the
+ * range lies outside the file (416).
  */
 export function rangeOf(header: string | null | undefined, size: number, max: number): { from: number; to: number } | undefined {
   if (size === 0) return undefined;
