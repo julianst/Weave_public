@@ -923,6 +923,18 @@ code.wraps { overflow-wrap: anywhere; }
 .keys-table td { padding: 4px 6px; border-bottom: 1px solid #d4d4d4; vertical-align: middle; }
 .keys-table td:last-child { text-align: right; }
 .keys-table tr.revoked { opacity: 0.55; }
+/* On a phone a box is as wide as the screen, not as its widest line: a key's row wraps inside it. */
+@media (max-width: 700px) {
+  fieldset { min-width: 0; }
+  .keys-table td { overflow-wrap: anywhere; }
+  /* A key's buttons go under its name. */
+  .keys-table, .keys-table tbody { display: block; white-space: normal; }
+  .keys-table tr { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid #d4d4d4; }
+  /* The base styles give a table's cells one line's height, and no wrapping. */
+  .keys-table > tbody > tr > td { display: block; height: auto; border-bottom: 0; }
+  .keys-table td:nth-child(2) { flex: 1; min-width: 0; }
+  .keys-table td:last-child:not(:empty) { flex-basis: 100%; }
+}
 .desktop-hint-text { flex: 1; min-width: 0; }
 .desktop-hint-get { font-weight: bold; white-space: nowrap; color: var(--accent); }
 .notice.alarm { background: #ffe0e0; border-color: #a00; }

@@ -169,4 +169,14 @@ window.weave = {
 if (WEAVE_OWN_NODE) {
   Object.assign(window.weave, own);
   delete window.weave.phone;
+  // One short line of how the node is doing, where a phone's log is read (Xcode, logcat): shortly after the start, when
+  // the app comes to the front, and every two minutes while it is there. Nothing of what the account holds is in it.
+  const sayStatus = () =>
+    void ask<Record<string, unknown>>('call', { method: 'status', args: [] }).then(
+      (s) => console.log(`weave: online ${s.online}, peers ${s.peers}, groups ${s.groups}, projects ${s.projects}, logs ${s.logs}, events ${s.events}, pending ${s.pending}, keys in ${s.keystore}${s.keystoreWarning ? ' (unprotected)' : ''}`),
+      () => {}, // no account yet
+    );
+  setTimeout(sayStatus, 8000);
+  setInterval(() => !document.hidden && sayStatus(), 120_000);
+  document.addEventListener('visibilitychange', () => !document.hidden && setTimeout(sayStatus, 3000));
 }
