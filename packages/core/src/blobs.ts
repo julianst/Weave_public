@@ -2,6 +2,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { b64u, utf8 } from './bytes.ts';
+import { MAX_FILE, parseFileRef } from './files.ts';
 
 /*
  * Blobs are files kept outside the logs: images in posts and pages, and the
@@ -85,7 +86,7 @@ export const FILE_NAME_LIMIT = 200;
  * (its hash on the wire, its key when opened).
  */
 export interface Attachment {
-  /** Its blob, wblob:<hash>.<key>. */
+  /** Its blob, wblob:<hash>.<key>, or a large file in chunks, wfile:<root>.<key> (files.ts). */
   ref: string;
   /** The file's name, as shown and as saved: no path in it. */
   name: string;
@@ -109,7 +110,9 @@ export function attachmentOf(body: unknown): Attachment | undefined {
   if (!file || typeof file !== 'object' || Array.isArray(file)) return undefined;
   const { ref, name, size, type } = file as Record<string, unknown>;
   const cleanName = fileName(name);
-  if (!parseBlobRef(ref) || !cleanName || !isMediaType(type)) return undefined;
-  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB) return undefined;
+  // A blob (wblob:, at most 2 MB, sent whole) or a large file (wfile:, in chunks, files.ts)
+  const large = !!parseFileRef(ref);
+  if (!(large || parseBlobRef(ref)) || !cleanName || !isMediaType(type)) return undefined;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > (large ? MAX_FILE : MAX_BLOB)) return undefined;
   return { ref: (ref as string).trim(), name: cleanName, size, type };
 }
