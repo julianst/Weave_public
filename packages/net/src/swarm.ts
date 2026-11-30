@@ -9,6 +9,14 @@ import { PeerSession2, type SpaceAccess } from './session2.ts';
 /** How long leaving the DHT may take before we go anyway. */
 const LEAVE_MS = 4000;
 
+/**
+ * How long a new connection may stay silent before we drop it. Two peers that dial each other at once each get a
+ * connection; Hyperswarm keeps one and destroys the other, and the side whose copy went may not hear it until the
+ * stream times out (12 s or more). Meanwhile it turns away the other side's new attempts as duplicates of the one it
+ * thinks it has: a join waited 15 to 40 s under load. Dropped, both sides connect again.
+ */
+const SILENT_MS = 6000;
+
 
 /**
  * One DHT node for many swarms: each swarm keeps its own key and its own connections, and they share one UDP socket and
@@ -48,7 +56,16 @@ export class SwarmNode {
     this.swarm.on('connection', (socket) => {
       const session = new PeerSession2(replica, socket, { access, blobs, files });
       this.sessions.add(session);
-      socket.on('close', () => this.sessions.delete(session));
+      // Every peer says hello at once: a connection that brings nothing is one the other side already let go.
+      let heard = false;
+      socket.once('data', () => (heard = true));
+      // Looked at after the next poll for input: a node busy for seconds runs its timers before what came meanwhile.
+      const silent = setTimeout(() => setImmediate(() => !heard && session.close()), SILENT_MS);
+      silent.unref?.();
+      socket.on('close', () => {
+        clearTimeout(silent);
+        this.sessions.delete(session);
+      });
     });
     // Look again every 20s while alone, so peers that came up in the meantime are found.
     this.#timers.push(setInterval(() => {
