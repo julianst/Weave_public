@@ -2,6 +2,22 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.40.0 · 2026-11-30
+
+- Blob v2: where it stands, what was checked and what is open
+- Large files: what is fetched only to be watched isn't kept for ever: a browser keeps the last 192 MB of it, a storage node only what is on its way to its browser (and none of it on the account's quota); what was made or handed over here stays. A read takes its chunks in order, asking again for one let go meanwhile
+- Weave Web's browser check plays a large file: made in pieces, handed on to the storage node, played by range from the service worker where it was moved to (VIDEO=<mp4>)
+- Large files, blob v2 part 5: a player's range is answered whole, as a stream read a piece at a time as it plays (Chromium asks a page's own address once and takes a short answer for the end of the file: a video stopped after four seconds); checked in the app on a 39 MB video: sent in 2.6 s, plays from where it was moved to, no frame dropped
+- Large files, blob v2 part 4: videos up to 2 GB in chat, uploaded in pieces with progress and played as they come, by range: the app's weave-file: address answered by its main process from the node, Weave Web's /f/ by its service worker from the node in the page's Worker over a port of their own; a range a player asks for is read the same way on both (rangeOf)
+- Large files, blob v2 part 3: a storage node keeps its person's large files (checked against their tree, on the quota) and fetches from the network the parts its browser reads, handing them over as they come; Weave Web hands a file made in the browser to its storage node, leaves first, a few chunks at a time while the lane takes them
+- Large files, blob v2 part 2: a node keeps files in chunks (a folder per root), makes them from bytes that come in pieces, and reads any range, fetching chunks from peers as needed and a little ahead, each checked against its leaf; peers that say 'files' ask for leaves and chunks on a lane of their own, written one at a time after what sync has to say and only while the connection takes more
+- Large files, blob v2 part 1: a file is cut into 256 KiB chunks, each sealed with the file's key at its own place, under a Merkle tree whose root is the file's id; a chat attachment may be one up to 2 GB (wfile:)
+- Two nodes on one network connect at the first try: hyperdht takes the local way alone
+- The phone app says "this phone" where the screens said "this computer"
+- Back from where a link led a newcomer goes home: the quick start's route (#/play/<code>) only passes on, so it is no longer where one came from, and it gives its place in the history to where it leads (the back arrow, a phone's swipe and the browser's back went to it and straight back)
+- The phone's own node takes a link from the person's computer instead of their words
+- The phone's own node seals its home key with a key the app keeps in the iPhone's Keychain
+
 ## v0.39.0 · 2026-11-29
 
 - The phone app with a node of its own has its build for iOS: npm run ios:own
