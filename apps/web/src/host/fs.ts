@@ -125,6 +125,8 @@ export const closeSync = nothere('closeSync');
 export const writeSync = nothere('writeSync');
 export const readSync = nothere('readSync');
 export const fsyncSync = nothere('fsyncSync');
+// The storage node's numbers (disk free) are a server's: a browser never runs them.
+export const statfsSync = nothere('statfsSync');
 export const createReadStream = nothere('createReadStream');
 export const createWriteStream = nothere('createWriteStream');
 export const watch = nothere('watch');
