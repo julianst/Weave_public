@@ -77,6 +77,12 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let opened = notification.object as? [String: Any], let url = opened["url"] as? URL, url.scheme == "weave" else { return }
             self?.notifyListeners("link", data: ["url": url.absoluteString], retainUntilConsumed: true)
         }
+        // And a link to Weave's website that iOS gives the app instead of Safari (App.entitlements names the site, and
+        // the site names the app): someone's link to join, https://web.martl.io/j/….
+        center.addObserver(forName: .capacitorOpenUniversalLink, object: nil, queue: nil) { [weak self] notification in
+            guard let opened = notification.object as? [String: Any], let url = opened["url"] as? URL, url.scheme == "https" else { return }
+            self?.notifyListeners("link", data: ["url": url.absoluteString], retainUntilConsumed: true)
+        }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.suspend() }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.resume() }
     }

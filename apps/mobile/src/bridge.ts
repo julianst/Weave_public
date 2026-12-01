@@ -66,7 +66,8 @@ void Worker.addListener('message', ({ message }) => {
 const linkListeners = new Set<(link: string) => void>();
 let linksWaiting: string[] | undefined = [];
 void Worker.addListener('link', ({ url }) => {
-  if (typeof url !== 'string' || !url.startsWith('weave:')) return;
+  // weave: links, and the website's links to join (https://web.martl.io/j/…), which the phone gives the app too.
+  if (typeof url !== 'string' || !(url.startsWith('weave:') || /^https:\/\/[^/#?]+\/j\//.test(url))) return;
   if (linksWaiting) linksWaiting.push(url);
   else for (const listener of linkListeners) listener(url);
 });

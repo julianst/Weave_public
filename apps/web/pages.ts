@@ -7,7 +7,7 @@
 // of every file it serves, which the watcher (watch.ts) compares with what the page's address serves.
 
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { build } from 'esbuild';
 import { buildRooms, buildServices, buildWeb, connectSrc, framesFrom, lensFrameCsp, serviceCsp } from './build.ts';
@@ -70,7 +70,19 @@ writeFileSync(
     '  ! Content-Security-Policy',
     `  Content-Security-Policy: ${serviceCsp(storage)}`,
     '',
+    // What iPhones read to give the site's links to the app: JSON, though the file's name has no ending.
+    '/.well-known/apple-app-site-association',
+    '  Content-Type: application/json',
+    '',
   ].join('\n'),
+);
+
+// The phone app opens the links to join (/j/<code>) itself where it is installed: iOS asks the site whether the app may
+// (its team and its id, as it is signed), and the app names the site (apps/mobile, App.entitlements).
+mkdirSync(join(out, '.well-known'), { recursive: true });
+writeFileSync(
+  join(out, '.well-known', 'apple-app-site-association'),
+  `${JSON.stringify({ applinks: { details: [{ appIDs: ['5G4B2JCG46.app.weave.companion'], components: [{ '/': '/j/*' }] }] } }, null, 2)}\n`,
 );
 
 // Onboarding links' pages (/j/<code>, idea bZFDCQNT): a Pages Function that puts the link's open preview into the page's
