@@ -221,6 +221,22 @@ try {
   if ((await fetch(`${base}app.js`)).status !== 200 || (await fetch(`${base}..%2Fboard.wasm`)).status !== 404) throw new Error("the lens's view serves the wrong files");
   passed("the lens's view is served on the phone, sandboxed, and nothing but its files", base.replace(/\/lens\/.*$/, '/lens/…'));
 
+  // A large file (a video) reaches the screen's players by range, from the same port: asked for by the page itself,
+  // as its policy and the port's answer let it.
+  const film = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 7) & 255));
+  const begun = await call<{ id: string }>('fileBegin', { size: film.length, type: 'video/mp4' });
+  await call('fileAppend', { id: begun.result!.id, data: film.toString('base64') });
+  const made = await call<{ ref: string; size: number }>('fileEnd', { id: begun.result!.id, name: 'film.mp4' });
+  if (!made.result) throw new Error(`making a large file: ${made.error}`);
+  const [fileRoot, fileKey] = made.result.ref.slice('wfile:'.length).split('.');
+  const ranged = await run<{ status: number; range: string | null; bytes: number[] } | { error: string }>(
+    `(async () => { const base = window.weave.fileBase(); if (!base) return { error: 'no fileBase' };
+      try { const r = await fetch(base + ${JSON.stringify(`${fileRoot}?k=${fileKey}&s=${film.length}&t=video%2Fmp4`)}, { headers: { range: 'bytes=262140-262149' } });
+        return { status: r.status, range: r.headers.get('content-range'), bytes: [...new Uint8Array(await r.arrayBuffer())] }; } catch (error) { return { error: String(error) }; } })()`,
+  );
+  if ('error' in ranged || ranged.status !== 206 || !Buffer.from(ranged.bytes).equals(film.subarray(262140, 262150))) throw new Error(`a large file by range on the screen: ${JSON.stringify(ranged)}`);
+  passed("a large file is served to the screen's players by range", { status: ranged.status, bytes: ranged.bytes.length });
+
   // A lens released on GitHub, as the photo book's is: its release names a file on GitHub and its fingerprint, no
   // blobs. A phone runs no fetcher that reaches GitHub, as a page doesn't: it gets the file as the blobs Lena's
   // computer kept when it fetched it (its mirror), carried along by the board's pin, and checks it against the

@@ -85,6 +85,27 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     expect((await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Friends'] })).map((m) => m.text)).toEqual(['hello']);
     // What happens on the node reaches the screen by itself.
     expect(phone.said.some((m) => (m.event as { kind?: string } | undefined)?.kind === 'weave.msg')).toBe(true);
+
+    // A large file (a video) goes to the screen's players from the worker's local port: all of it, or the range asked for.
+    const bytes = Buffer.from(Array.from({ length: 700_000 }, (_, i) => (i * 31 + (i >> 8)) & 255));
+    const { id } = await phone.ask<{ id: string }>('call', { method: 'fileBegin', args: [{ size: bytes.length, type: 'video/mp4' }] });
+    for (let at = 0; at < bytes.length; at += 500_000) await phone.ask('call', { method: 'fileAppend', args: [{ id, data: bytes.subarray(at, at + 500_000).toString('base64') }] });
+    const file = await phone.ask<{ ref: string; size: number; type: string }>('call', { method: 'fileEnd', args: [{ id, name: 'film.mp4' }] });
+    const [root, key] = file.ref.slice('wfile:'.length).split('.');
+    const base = await phone.ask<string>('fileBase');
+    expect(base).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/f\/$/);
+    const address = `${base}${root}?k=${key}&s=${file.size}&t=${encodeURIComponent(file.type)}`;
+    const whole = await fetch(address);
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get('content-type')).toBe('video/mp4');
+    expect(Buffer.from(await whole.arrayBuffer()).equals(bytes)).toBe(true);
+    const part = await fetch(address, { headers: { range: 'bytes=262000-600123' } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get('content-range')).toBe(`bytes 262000-600123/${bytes.length}`);
+    expect(Buffer.from(await part.arrayBuffer()).equals(bytes.subarray(262000, 600124))).toBe(true);
+    expect((await fetch(address, { headers: { range: `bytes=${bytes.length}-` } })).status).toBe(416);
+    // Without its key nothing of a file leaves the port.
+    expect((await fetch(`${base}${root}?k=${'A'.repeat(43)}&s=${file.size}&t=video%2Fmp4`)).status).toBe(504);
     await phone.stop();
 
     phone = await worker();

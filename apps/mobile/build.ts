@@ -80,7 +80,11 @@ await Promise.all([
 const page = readFileSync('../desktop/src/renderer/index.html', 'utf8');
 const SCRIPTS = "script-src 'self';";
 if (!page.includes(SCRIPTS)) throw new Error("the screens' page names its scripts' sources another way now: see build.ts");
-writeFileSync('dist/web/index.html', own ? page.replace(SCRIPTS, "script-src 'self' 'wasm-unsafe-eval' blob:;") : page);
+// Its players get a large file from the worker's local port, by range (worklet/lens-http.ts), and saving one fetches it there.
+const MEDIA = "media-src 'self' blob: weave-file:; connect-src 'self';";
+if (!page.includes(MEDIA)) throw new Error("the screens' page names its players' sources another way now: see build.ts");
+const LOCAL = "media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*;";
+writeFileSync('dist/web/index.html', own ? page.replace(SCRIPTS, "script-src 'self' 'wasm-unsafe-eval' blob:;").replace(MEDIA, LOCAL) : page);
 
 if (own) {
   // The node's WebAssembly components run on the screen (worklet/host/runtime.ts), each in Weave Web's Worker for them,

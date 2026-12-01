@@ -40,7 +40,7 @@ export interface Pipe {
   pipe(destination: Pipe): unknown;
   write(data: Buffer): unknown;
   end(data?: Buffer): unknown;
-  on(event: 'error' | 'close', listener: () => void): unknown;
+  on(event: 'error' | 'close' | 'drain', listener: () => void): unknown;
   on(event: 'data', listener: (chunk: Buffer) => void): unknown;
   destroy(): void;
 }

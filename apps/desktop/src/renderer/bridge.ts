@@ -89,6 +89,8 @@ export interface Bridge {
   onWindowState?(listener: (state: { maximized: boolean; focused: boolean }) => void): void;
   /** Where a board's client service's view is served for the board view's frame (see lens.tsx). */
   lensBase(release: string): Promise<string> | string;
+  /** A phone with a node of its own: where its players get a large file by range (<root>?k=…&s=…&t=… follows); undefined until it is known. */
+  fileBase?(): string | undefined;
   /** Flash the taskbar button until the person looks. */
   attention(): Promise<void>;
   /** The language setting changed: the desktop's menus and titles follow (src/texts.ts). Missing in a browser and on the phone. */

@@ -19,7 +19,8 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
  *                    {id, op: 'restore', words}           this person, from their words and their other devices
  *                    {id, op: 'call', method, args}       → the node's answer
  *                    {id, op: 'lensBase', release}        → where a board's client service's view is served here
- *                    {op: 'wake'}                         the app is in front again
+ *                    {id, op: 'fileBase'}                 → where a large file is served here, by range
+ *                    {op: 'wake'}                        the app is in front again
  *                    {op: 'service', key, …}              what a component running on the screen said
  *   worker → screen  {id, result} | {id, error, name?, values?}
  *                    {event}                              the node's live events
@@ -176,10 +177,11 @@ export class Own {
       case 'lensBase': {
         const release = String(message.release ?? '');
         if (!/^[A-Za-z0-9_-]{1,100}$/.test(release)) throw new Error('which client service?');
-        this.#lenses ??= this.#deps.listen(0, (local) => serveLensRequest(local, this.#open, (r, path) => this.#file(r, path)));
-        this.#lenses.catch(() => (this.#lenses = undefined));
-        return `http://127.0.0.1:${(await this.#lenses).port}/lens/${release}/`;
+        return `http://127.0.0.1:${(await this.#local()).port}/lens/${release}/`;
       }
+      case 'fileBase':
+        // Where the screen's players get a large file by range: the address continues <root>?k=<key>&s=<size>&t=<type>.
+        return `http://127.0.0.1:${(await this.#local()).port}/f/`;
       case 'service': {
         serviceSaid(message);
         return;
@@ -191,6 +193,18 @@ export class Own {
       default:
         throw new Error(`unknown request: ${String(op)}`);
     }
+  }
+
+  /** The worker's local port: boards' client services' views, and large files for the screen's players. */
+  #local(): Promise<Listener> {
+    this.#lenses ??= this.#deps.listen(0, (local) => serveLensRequest(local, this.#open, (r, path) => this.#file(r, path), (ref, size, from, to) => this.#bytes(ref, size, from, to)));
+    this.#lenses.catch(() => (this.#lenses = undefined));
+    return this.#lenses;
+  }
+
+  async #bytes(ref: string, size: number, from: number, to: number): Promise<Buffer> {
+    if (!this.#node) throw new Error('this phone has no account yet');
+    return Buffer.from((await this.#node.fileRange({ ref, size, from, to })).data, 'base64');
   }
 
   async #file(release: string, path: string): Promise<LensFile> {

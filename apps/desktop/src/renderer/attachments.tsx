@@ -34,13 +34,18 @@ export const playable = (type: string): 'video' | 'audio' | undefined =>
 
 /**
  * Where a player gets a large file (wfile:) by range: the app's own weave-file: address, or Weave Web's /f/ (its service
- * worker answers it from the node in the page, never the network). Undefined where neither is (the phone app).
+ * worker answers it from the node in the page, never the network), or the local port of a phone's own node. Undefined
+ * where none is (the phone app that uses a computer's node).
  */
 export function fileUrl(file: Attachment): string | undefined {
   const ref = parseFileRef(file.ref);
   if (!ref) return undefined;
   const query = `k=${ref.key}&s=${file.size}&t=${encodeURIComponent(file.type)}`;
   if (bridge.web) return `/f/${ref.root}?${query}`;
+  if (bridge.ownPhone) {
+    const base = bridge.fileBase?.();
+    return base ? `${base}${ref.root}?${query}` : undefined;
+  }
   if (window.weave && !window.weave.phone) return `weave-file://f/${ref.root}?${query}`;
   return undefined;
 }

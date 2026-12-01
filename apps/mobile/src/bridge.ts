@@ -100,9 +100,16 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /** With a node of its own: the account is the phone's, made here or brought with its words. */
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone'> = {
+let fileBase: string | undefined;
+/** The worker's local port for large files: asked at the start, and again in front (a worker started anew has another). */
+const askFileBase = () => void ask<string>('fileBase').then((base) => (fileBase = base), () => {});
+
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'fileBase'> = {
   ownPhone: true,
+  fileBase: () => fileBase,
   async state() {
+    // Asked before the worker had started, it didn't say: asked again whenever the screens look at the state.
+    if (!fileBase) askFileBase();
     const s = await ask<{ hasIdentity: boolean; name?: string; connected: boolean }>('state');
     // No account yet: the screens ask for one, which needs no connection to anything.
     return { home: s.name ?? '', hasIdentity: s.hasIdentity, connected: s.connected || !s.hasIdentity };
@@ -169,6 +176,8 @@ window.weave = {
 if (WEAVE_OWN_NODE) {
   Object.assign(window.weave, own);
   delete window.weave.phone;
+  askFileBase();
+  document.addEventListener('visibilitychange', () => !document.hidden && askFileBase());
   // One short line of how the node is doing, where a phone's log is read (Xcode, logcat): shortly after the start, when
   // the app comes to the front, and every two minutes while it is there. Nothing of what the account holds is in it.
   const sayStatus = () =>
