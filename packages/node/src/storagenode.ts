@@ -192,12 +192,15 @@ const hashOf = (invite: StoredInvite): string => (typeof invite === 'string' ? i
 function validHold(spaces: unknown): HeldRecord[] | undefined {
   if (!Array.isArray(spaces) || spaces.length > MAX_SPACES) return undefined;
   const held: HeldRecord[] = [];
+  // A browser puts all its topics on the first space (apps/web host/net.ts): counted over the list, a topic per space at most.
+  let topics = 0;
   for (const s of spaces as Array<Record<string, unknown>>) {
     if (!s || !isText(s.space, 200) || !Array.isArray(s.auths) || !Array.isArray(s.topics)) return undefined;
     const looks = s.looks === undefined ? [] : s.looks;
     if (!Array.isArray(looks) || (s.proof !== undefined && s.proof !== true)) return undefined;
     if (s.deliver !== undefined && (!Array.isArray(s.deliver) || s.deliver.length > MAX_DELIVER || !s.deliver.every((t) => isText(t, 64)))) return undefined;
-    if (s.space === 'public' || !s.auths.length || s.auths.length > MAX_KEYS || s.topics.length > MAX_KEYS || looks.length > MAX_KEYS) return undefined;
+    topics += s.topics.length + looks.length;
+    if (s.space === 'public' || !s.auths.length || s.auths.length > MAX_KEYS || topics > MAX_SPACES * 2) return undefined;
     if (!s.auths.every((a) => isText(a, 64)) || !s.topics.every((t) => isText(t, 200)) || !looks.every((t) => isText(t, 200))) return undefined;
     held.push({ space: s.space, auths: s.auths as string[], topics: s.topics as string[], ...(looks.length ? { looks: looks as string[] } : {}), ...(s.proof ? { proof: true as const } : {}), ...(s.deliver ? { deliver: s.deliver as string[] } : {}) });
   }

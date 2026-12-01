@@ -225,6 +225,17 @@ describe('a storage node', { timeout: 60_000 }, () => {
     expect((await lena.messages('Climb')).map((m) => m.text)).toContain('the rope is in the van');
   });
 
+  it('takes the topics of more than 64 spaces, all on the first, as a browser sends them', async () => {
+    const [, lena] = await group();
+    const { node, connect } = await start();
+    const client = await connect();
+    await client.register(createIdentity(), node.invite());
+    const first = heldOf(lena, 'Climb');
+    const many = { ...first, topics: Array.from({ length: 90 }, (_, i) => `topic-${i}`), looks: Array.from({ length: 70 }, (_, i) => `look-${i}`) };
+    await client.hold([many], vouchOf(lena, client.holder));
+    client.close();
+  });
+
   it("takes a large file from its person's browser, checked, and hands it to peers on the network", async () => {
     const [martl, lena] = await group();
     const { node, connect, places } = await start();
