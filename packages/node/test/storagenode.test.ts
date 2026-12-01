@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { b64u, createIdentity, deliverTag, holdMessage, Replica, sign, spaceTopics, type Did } from '@weave/core';
-import { authKey, duplexPair, PeerSession2, StorageClient, type FileSource, type HeldByNode, type SpaceAccess } from '@weave/net';
+import { authKey, duplexPair, LineChannel, PeerSession2, StorageClient, type FileSource, type HeldByNode, type SpaceAccess } from '@weave/net';
 import { createHash, randomBytes } from 'node:crypto';
 import { CHUNK } from '@weave/core';
 import type { WeaveNode } from '../src/index.ts';
@@ -223,6 +223,14 @@ describe('a storage node', { timeout: 60_000 }, () => {
     await settle();
     session.close();
     expect((await lena.messages('Climb')).map((m) => m.text)).toContain('the rope is in the van');
+  });
+
+  it("lets the session it hands the connection to see how much is still to be sent (its chunks' lane waits on it)", () => {
+    let queued = 0;
+    const socket = { handshakeHash: new Uint8Array(32), isInitiator: false, on: () => {}, write: () => true, destroy: () => {}, pressure: () => queued };
+    const released = new LineChannel(socket, () => {}, 1024).release();
+    queued = 5_000_000;
+    expect(released.pressure?.()).toBe(5_000_000);
   });
 
   it('takes the topics of more than 64 spaces, all on the first, as a browser sends them', async () => {

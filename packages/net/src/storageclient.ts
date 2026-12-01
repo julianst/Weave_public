@@ -136,6 +136,8 @@ export class LineChannel {
       handshakeHash: stream.handshakeHash,
       isInitiator: stream.isInitiator,
       write: (text) => stream.write(text),
+      // What the connection still has to send: the chunks' lane waits on it (a storage node fills its browser no faster than it reads).
+      pressure: () => stream.pressure?.() ?? 0,
       destroy: () => stream.destroy(),
       on: (event, listener) => {
         if (event !== 'data') return stream.on(event, listener);
