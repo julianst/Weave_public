@@ -9,6 +9,8 @@ export class WeaveWorkerWeb extends WebPlugin {
   constructor() {
     super();
     new EventSource('/worker/events').onmessage = (m) => this.notifyListeners('message', { message: m.data });
+    // What a phone hands the app when a weave: link is tapped elsewhere: here a check says it (screen-check.ts).
+    window.addEventListener('weave-dev-link', (e) => this.notifyListeners('link', { url: (e as CustomEvent<string>).detail }, true));
   }
 
   async post({ message }: { message: string }): Promise<void> {

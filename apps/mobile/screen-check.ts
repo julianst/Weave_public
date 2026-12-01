@@ -237,6 +237,16 @@ try {
   if ('error' in ranged || ranged.status !== 206 || !Buffer.from(ranged.bytes).equals(film.subarray(262140, 262150))) throw new Error(`a large file by range on the screen: ${JSON.stringify(ranged)}`);
   passed("a large file is served to the screen's players by range", { status: ranged.status, bytes: ranged.bytes.length });
 
+  // A weave: link tapped in another app: the phone hands it to the app (here the check says it, as the native side
+  // would), and the screens go where it leads.
+  const place = await call<{ id: string }>('createGroup', 'Linked');
+  if (!place.result?.id) throw new Error(`a group to link to: ${JSON.stringify(place)}`);
+  await run(`void window.dispatchEvent(new CustomEvent('weave-dev-link', { detail: ${JSON.stringify(`weave:group:${place.result.id}`)} }))`);
+  await until('the screens following the link', async () => (await run<string>('location.hash')) === `#/g/${place.result!.id}`, 10_000).catch(async (error: Error) => {
+    throw new Error(`${error.message}; the screens are at ${await run<string>('location.hash')}`);
+  });
+  passed('a link from another app opens its place', `#/g/…`);
+
   // A lens released on GitHub, as the photo book's is: its release names a file on GitHub and its fingerprint, no
   // blobs. A phone runs no fetcher that reaches GitHub, as a page doesn't: it gets the file as the blobs Lena's
   // computer kept when it fetched it (its mirror), carried along by the board's pin, and checks it against the

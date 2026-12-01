@@ -86,7 +86,10 @@ export class Own {
   }
 
   async handle(message: { id?: number; op?: string; [key: string]: unknown }): Promise<void> {
-    const { id, op } = message;
+    const { op } = message;
+    // What a component on the screen says carries its own id (the call it answers): not a question of the screen's,
+    // so it gets no answer, which the screen would take for the answer to a question of its own with that number.
+    const id = op === 'service' ? undefined : message.id;
     try {
       const result = await this.#do(op, message);
       if (id !== undefined) this.#deps.send({ id, result: result ?? null });

@@ -1,5 +1,7 @@
 package app.weave.worker;
 
+import android.content.Intent;
+import android.net.Uri;
 import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -61,6 +63,24 @@ public class WeaveWorkerPlugin extends Plugin {
         // First: where the worker keeps its file (the phone's key and its computer).
         String dir = getContext().getFilesDir().getAbsolutePath() + "/weave";
         send("{\"op\":\"start\",\"dir\":" + JSONObject.quote(dir) + "}\n");
+
+        // The link that started the app, if one did.
+        if (getActivity() != null) link(getActivity().getIntent());
+    }
+
+    /** A weave: link tapped in another app (the manifest names the scheme): to the screens, kept until they listen. */
+    private void link(Intent intent) {
+        Uri uri = intent == null ? null : intent.getData();
+        if (uri == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !"weave".equals(uri.getScheme())) return;
+        JSObject event = new JSObject();
+        event.put("url", uri.toString());
+        notifyListeners("link", event, true);
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        link(intent);
     }
 
     @PluginMethod

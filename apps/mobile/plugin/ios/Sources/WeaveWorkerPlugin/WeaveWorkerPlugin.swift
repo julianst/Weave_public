@@ -71,6 +71,12 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
         send((start ?? Data()) + Data("\n".utf8))
 
         let center = NotificationCenter.default
+        // A weave: link tapped in another app opens this one (Info.plist names the scheme): it goes to the screens,
+        // kept until they listen when it was the link that started the app.
+        center.addObserver(forName: .capacitorOpenURL, object: nil, queue: nil) { [weak self] notification in
+            guard let opened = notification.object as? [String: Any], let url = opened["url"] as? URL, url.scheme == "weave" else { return }
+            self?.notifyListeners("link", data: ["url": url.absoluteString], retainUntilConsumed: true)
+        }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.suspend() }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.resume() }
     }

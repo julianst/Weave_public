@@ -26,6 +26,8 @@ interface WorkerPlugin {
   /** Keep the worker running while the app is paused (Android: a room's app is open in a browser tab over it). */
   hold(options: { on: boolean }): Promise<void>;
   addListener(event: 'message', listener: (data: { message: string }) => void): Promise<PluginListenerHandle>;
+  /** A weave: link the app was opened with, from another app (the plugin keeps one that came before anyone listened). */
+  addListener(event: 'link', listener: (data: { url: string }) => void): Promise<PluginListenerHandle>;
 }
 
 const Worker = registerPlugin<WorkerPlugin>('WeaveWorker', { web: () => import('./web-worker.ts').then((m) => new m.WeaveWorkerWeb()) });
@@ -56,6 +58,27 @@ void Worker.addListener('message', ({ message }) => {
     services.delete(m.serviceStop);
   }
 });
+
+/*
+ * Links from outside (weave:contact:…, an invitation, a post, weave:join:…): tapped in another app, the phone opens
+ * Weave with them, as a computer does. One that opened the app waits until the screens are there to take it.
+ */
+const linkListeners = new Set<(link: string) => void>();
+let linksWaiting: string[] | undefined = [];
+void Worker.addListener('link', ({ url }) => {
+  if (typeof url !== 'string' || !url.startsWith('weave:')) return;
+  if (linksWaiting) linksWaiting.push(url);
+  else for (const listener of linkListeners) listener(url);
+});
+const onLink = (listener: (link: string) => void): void => {
+  linkListeners.add(listener);
+  // The screens say they listen while they are still being put up: what waited goes to them a moment later.
+  setTimeout(() => {
+    const waited = linksWaiting ?? [];
+    linksWaiting = undefined;
+    for (const link of waited) listener(link);
+  }, 1000);
+};
 
 const post = (message: unknown) => Worker.post({ message: JSON.stringify(message) });
 
@@ -101,15 +124,27 @@ document.addEventListener('visibilitychange', () => {
 
 /** With a node of its own: the account is the phone's, made here or brought with its words. */
 let fileBase: string | undefined;
-/** The worker's local port for large files: asked at the start, and again in front (a worker started anew has another). */
-const askFileBase = () => void ask<string>('fileBase').then((base) => (fileBase = base), () => {});
+/**
+ * The worker's local port for large files: asked at the start, and again in front (a worker started anew has another).
+ * An answer to a question asked before the line to the worker stood is lost: asked again until one came.
+ */
+function askFileBase(tries = 20): void {
+  let answered = false;
+  void ask<string>('fileBase').then(
+    (base) => {
+      if (typeof base !== 'string') return;
+      answered = true;
+      fileBase = base;
+    },
+    () => {}, // not started yet: asked again
+  );
+  if (tries > 1) setTimeout(() => !answered && askFileBase(tries - 1), 500);
+}
 
 const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'fileBase'> = {
   ownPhone: true,
   fileBase: () => fileBase,
   async state() {
-    // Asked before the worker had started, it didn't say: asked again whenever the screens look at the state.
-    if (!fileBase) askFileBase();
     const s = await ask<{ hasIdentity: boolean; name?: string; connected: boolean }>('state');
     // No account yet: the screens ask for one, which needs no connection to anything.
     return { home: s.name ?? '', hasIdentity: s.hasIdentity, connected: s.connected || !s.hasIdentity };
@@ -145,7 +180,7 @@ window.weave = {
   lensBase: (release) => ask<string>('lensBase', { release }),
   call: (method, ...args) => ask('call', { method, args }),
   onEvent: (listener) => void listeners.add(listener),
-  onLink: () => {},
+  onLink,
   phone: {
     async pair(link) {
       const device = await Device.getInfo();
@@ -177,7 +212,7 @@ if (WEAVE_OWN_NODE) {
   Object.assign(window.weave, own);
   delete window.weave.phone;
   askFileBase();
-  document.addEventListener('visibilitychange', () => !document.hidden && askFileBase());
+  document.addEventListener('visibilitychange', () => !document.hidden && askFileBase(1));
   // One short line of how the node is doing, where a phone's log is read (Xcode, logcat): shortly after the start, when
   // the app comes to the front, and every two minutes while it is there. Nothing of what the account holds is in it.
   const sayStatus = () =>
