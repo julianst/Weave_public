@@ -1,5 +1,5 @@
 import { b64u, decodeContact, type Did, type Json, newPlanSecret, onboardLink, openPlan, parseBlobRef, parseOnboardLink, peekInvite, peekKnock, planCheck, sealPlan, type OnboardPlan, type OnboardStep } from '@weave/core';
-import { StorageClient, type PlanListing } from '@weave/net';
+import { StorageClient, type PlanListing, type TextSocket } from '@weave/net';
 import type { SpaceInfo } from './backend.ts';
 import type { WeaveNode } from './node.ts';
 
@@ -147,6 +147,11 @@ export interface OnboardLook {
 
 /** A storage node over a WebSocket, as the page would reach it (its origin, which the node checks). */
 export async function connectStorage(storage: string, page: string): Promise<StorageClient> {
+  return StorageClient.connect(await storageSocket(storage, page));
+}
+
+/** The connection alone, for whoever keeps it (a node's account there: holder.ts). */
+export async function storageSocket(storage: string, page: string): Promise<TextSocket> {
   const url = new URL('/storage', storage.replace(/^http/, 'ws'));
   // A browser says its page's origin by itself, and takes no headers; a program says the page's, as the page would.
   const program = typeof navigator === 'undefined' || navigator.userAgent.startsWith('Node.js');
@@ -160,12 +165,13 @@ export async function connectStorage(storage: string, page: string): Promise<Sto
       reject(new Error(`the storage node at ${new URL(storage).host} can't be reached${said ? ` (${said})` : ''}`));
     });
   });
-  return StorageClient.connect({
+  return {
     send: (text) => ws.send(text),
     close: () => ws.close(),
+    buffered: () => ws.bufferedAmount ?? 0,
     onMessage: (handle) => ws.addEventListener('message', (e) => handle(String(e.data))),
     onClose: (handle) => ws.addEventListener('close', () => handle()),
-  });
+  };
 }
 
 async function withStorage<T>(storage: string, page: string, run: (client: StorageClient) => Promise<T>): Promise<T> {
@@ -396,7 +402,12 @@ export class Onboarding {
     // In all its spaces already (or it's yours): it's a quick start now, no use of it is taken.
     const inAll = own || plan.steps.every((s) => s.do !== 'join' || mySpaces.some((x) => x.id === s.space.id));
     // Weave Web took its use already, with the account it made (counted).
-    if (!options.counted && !inAll) await withStorage(at, parts.page, (client) => client.takePlan(parts.code, planCheck(parts.secret), false));
+    // A node that has its places held where its links come from (a phone) takes its account with the link's use.
+    const wantsAccount = !!this.#node.config.holdAtLinks && !this.#node.holder();
+    if (!options.counted && !inAll) {
+      const { invite } = await withStorage(at, parts.page, (client) => client.takePlan(parts.code, planCheck(parts.secret), wantsAccount));
+      if (invite) await this.#node.useHolder({ storage: at, page: parts.page, invite }).catch((error: Error) => console.error(`weave: no account at ${new URL(at).host}: ${error.message}`));
+    }
     if (own) {
       const openStep = plan.steps.find((s): s is Extract<OnboardStep, { do: 'open' }> => s.do === 'open');
       const open = openStep && mySpaces.find((s) => s.id === openStep.space);

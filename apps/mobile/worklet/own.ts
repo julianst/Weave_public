@@ -112,6 +112,12 @@ export class Own {
   #adopt(node: WeaveNode): void {
     this.#node = node;
     if (this.#shipped) node.wasmSetup.shippedDir = this.#shipped;
+    // A phone is rarely there and often reaches no computer from a mobile network: with the first link it follows, it
+    // has its places held at that link's storage node (packages/node holder.ts).
+    if (!node.config.holdAtLinks) {
+      node.config = { ...loadConfig(resolveHome(this.#dir!)), holdAtLinks: true };
+      saveConfig(resolveHome(this.#dir!), node.config);
+    }
     if (this.#bootstrap?.length) {
       node.config = { ...loadConfig(resolveHome(this.#dir!)), bootstrap: this.#bootstrap };
       saveConfig(resolveHome(this.#dir!), node.config);

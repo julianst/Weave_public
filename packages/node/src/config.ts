@@ -45,6 +45,11 @@ export interface Config {
    */
   quiet?: true;
   /**
+   * Following an onboarding link, this node takes an account at the link's storage node if it has none, and has its
+   * places held there (holder.ts): a phone, which is rarely there itself and often reaches nobody from a mobile network.
+   */
+  holdAtLinks?: true;
+  /**
    * This node is its person's front door: it's found at the public meeting point (the one `weave contact --door` links
    * give out) and lets in whoever comes through it. Unset: an always-on node is one, a person's computer isn't.
    */

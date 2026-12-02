@@ -102,7 +102,8 @@ import {
 import { WeaveError, timed, type AppAsset } from '@weave/core';
 import { shippedPacks, SHIPPED_DIR } from './shipped.ts';
 import { SwarmNode, type SpaceAccess } from '@weave/net';
-import { Onboarding } from './onboard.ts';
+import { Holder } from './holder.ts';
+import { Onboarding, storageSocket } from './onboard.ts';
 import {
   noAgentError,
   type AgentInfo,
@@ -885,6 +886,30 @@ export class WeaveNode implements Backend {
   #content: Content = new Content(this, WeaveNode.contentCore(this));
   /** People: profiles, names, the social graph, avatars, accounts elsewhere (people.ts). */
   #people: People = new People(this, WeaveNode.peopleCore(this));
+  /** This node's account at a storage node, which holds its places for it while it is away or can't be reached (holder.ts). */
+  #holder: Holder = new Holder({
+    home: () => this.home,
+    file: () => joinPath(this.home.dir, 'holder.json'),
+    replica: () => this.replica,
+    blobs: () => this.blobs,
+    files: () => this.files,
+    access: () => this.sessionAccess(),
+    topics: () => this.topics,
+    looksOnly: (topic) => this.#looksOnly(topic),
+    socket: storageSocket,
+  });
+
+  /** Where this node's places are held for it, if anywhere. */
+  holder(): ReturnType<Holder['info']> {
+    return this.#holder.info();
+  }
+
+  /** Have this node's places held at a storage node: an account there, with its invitation ("open" where it takes anyone). */
+  async useHolder(input: { storage: string; page?: string; invite?: string }): Promise<NonNullable<ReturnType<Holder['info']>>> {
+    await this.#holder.register({ storage: input.storage, page: input.page, invite: input.invite ?? 'open' });
+    return this.#holder.info()!;
+  }
+
   /** Onboarding links: making them, following them, and following back who comes in with one (onboard.ts). */
   #onboarding: Onboarding = new Onboarding(this, {
     sealForSelf: (kind, body) => void this.replica.write(this.identity, this.#kernel.sealForSelf({ kind, body })),
@@ -1631,6 +1656,7 @@ export class WeaveNode implements Backend {
   async goOnline(): Promise<void> {
     if (this.#swarm) return;
     this.#swarm = new SwarmNode(this.replica, this.config.bootstrap.length ? { bootstrap: this.config.bootstrap } : {}, this.blobs, this.sessionAccess(), this.files);
+    this.#holder.start();
     await Promise.all(this.topics.map((topic) => this.#swarm!.join(topic, { announce: !this.#looksOnly(topic) })));
     // Reopen the rooms we host that are still open (their keys come from our own secret).
     for (const { room } of this.#website.allRooms()) if (room.open && this.#website.hostedHere(room)) await this.#live.host(room).catch(() => {});
@@ -1648,6 +1674,7 @@ export class WeaveNode implements Backend {
     }
     await this.#remote.close();
     await this.#live.close();
+    this.#holder.stop();
     await this.#swarm?.destroy();
     this.#swarm = undefined;
   }
