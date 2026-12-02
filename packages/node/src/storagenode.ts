@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { b64u, blobHash, deliverTag, didFromPublicKey, generateKeyPair, holdMessage, isDid, MAX_BLOB, publicKeyFromDid, Replica, sign, verify, type Did } from '@weave/core';
-import { LineChannel, PeerSession2, planMessage, sharedDht, signinMessage, SwarmNode, wsPeerStream, type BlobSource, type FilePeer, type FileSource, type HeldSpace, type PeerIdentity, type SpaceAccess, type TextSocket } from '@weave/net';
+import { admitMessage, LineChannel, PeerSession2, planMessage, sharedDht, signinMessage, SwarmNode, wsPeerStream, type BlobSource, type FilePeer, type FileSource, type HeldSpace, type PeerIdentity, type SpaceAccess, type TextSocket } from '@weave/net';
 import { BlobStore } from './blobstore.ts';
 import { LargeFiles } from './largefiles.ts';
 import { SqliteStore } from './sqlitestore.ts';
@@ -21,7 +21,9 @@ import type { PushSubscriptionData, VapidKeys } from './webpush.ts';
  * Sync protocol 4: peers prove who they are, and a space goes only to who may have it. The node shows peers a key it
  * holds for each account (`holder`), which one of the person's keys vouches for; and it gives a space only to the keys
  * the person's browser listed for it (`deliver`: hashes, so the list names nobody to whoever reads it). Someone with a
- * space's key and nothing else gets nothing here.
+ * space's key and nothing else gets nothing here. One more way in: a pass from one of the person's onboarding links
+ * (storageplans.ts), which lets the key that shows it into that link's spaces, so a newcomer finds them here while no
+ * device of the person's is on to list them.
  *
  * Blobs go by hash alone. What a blob is for lies in sealed events, so a node can't look for them itself: it keeps what
  * its person's browser hands it, and when the browser asks for one it hasn't got, it asks the peers and keeps that too.
@@ -49,6 +51,9 @@ const SELF_SCOPE = 'self';
 /** Blobs looked for at once, per account. */
 const MAX_ASKED = 512;
 const DAY_MS = 86_400_000;
+/** Someone let in by a link's pass gets the space this long without the person's device listing them. */
+const GUEST_DAYS = 30;
+const MAX_GUESTS = 2000;
 
 /** What a browser gives as its invitation where this node takes new accounts without one. */
 export const OPEN_INVITE = 'open';
@@ -144,6 +149,8 @@ interface AccountFile {
   boxes: Record<string, string>;
   /** Its browsers' push subscriptions, by the address senders push to (docs/web-push.md). */
   push?: Record<string, PushSubscriptionData & { created: string; scoped?: true }>;
+  /** Keys let into a space by a pass of one of the person's links, until the person's device lists them: deliverTag of each. */
+  guests?: Record<string, Array<{ tag: string; until: string }>>;
 }
 
 interface Account {
@@ -364,7 +371,41 @@ export class StorageNode {
       key = peer.by.key;
     }
     if (!authority.isLive(key)) return false;
-    return held.deliver.includes(deliverTag(b64u.decode(held.auths[0]), authority.personOf(key)));
+    const auth = b64u.decode(held.auths[0]);
+    if (held.deliver.includes(deliverTag(auth, authority.personOf(key)))) return true;
+    // Let in by a link's pass, as the key they showed it with.
+    const guests = account.file.guests?.[space];
+    if (!guests?.length) return false;
+    const tag = deliverTag(auth, key);
+    const now = new Date().toISOString();
+    return guests.some((g) => g.tag === tag && g.until > now);
+  }
+
+  /**
+   * A link's pass was shown by `guest`: every account of the link's creator gives them the link's spaces it holds.
+   * Whose an account is, its vouch says (one of the person's keys); the creator signed the plan as one of theirs.
+   */
+  #admit(by: Did, spaces: string[], guest: Did): void {
+    const now = new Date();
+    const until = new Date(now.getTime() + GUEST_DAYS * DAY_MS).toISOString();
+    for (const account of this.#accounts.values()) {
+      const vouch = account.file.vouch?.key;
+      const authority = account.replica.authority;
+      if (!vouch || !authority.isLive(by) || authority.personOf(vouch) !== authority.personOf(by)) continue;
+      let changed = false;
+      for (const space of spaces) {
+        const held = account.file.spaces.find((s) => s.space === space);
+        if (!held?.deliver || held.proof) continue;
+        const tag = deliverTag(b64u.decode(held.auths[0]), guest);
+        const guests = (account.file.guests?.[space] ?? []).filter((g) => g.until > now.toISOString() && g.tag !== tag);
+        (account.file.guests ??= {})[space] = [...guests, { tag, until }].slice(-MAX_GUESTS);
+        changed = true;
+      }
+      if (!changed) continue;
+      this.#save(account);
+      // A guest connected already hears that the space is theirs now.
+      account.network.announce();
+    }
   }
 
   /** Keep a blob, if it is what it says and there's room. */
@@ -679,6 +720,10 @@ export class StorageNode {
     const before = topicsOf(account.file.spaces);
     const after = topicsOf(spaces);
     account.file.spaces = spaces;
+    // Guests of a space no longer held go with it.
+    if (account.file.guests) {
+      for (const space of Object.keys(account.file.guests)) if (!spaces.some((s) => s.space === space)) delete account.file.guests[space];
+    }
     this.#save(account);
     if (!account.over) {
       for (const topic of before.keys()) if (!after.has(topic)) await account.network.leave(topic).catch(() => {});
@@ -788,6 +833,12 @@ export class StorageNode {
         case 'plan.take': {
           const taken = this.plans.take(m.code, m.check, m.account === true, () => this.invite());
           return channel.send({ t: 'ok', ...taken });
+        }
+        case 'plan.admit': {
+          if (!proved(m.id, m.sig, admitMessage)) return no('that proof is not from this key');
+          const { by, spaces } = this.plans.admit(m.code, m.pass);
+          this.#admit(by, spaces, m.id);
+          return channel.send({ t: 'ok' });
         }
         case 'plan.hello': {
           this.plans.hello(m.code, m.check, m.box);

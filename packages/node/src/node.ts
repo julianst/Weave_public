@@ -1855,7 +1855,7 @@ export class WeaveNode implements Backend {
     return this.#onboarding.look(link, storage);
   }
 
-  followOnboardLink(link: string, storage?: string, options?: { counted?: boolean }): ReturnType<Onboarding['follow']> {
+  followOnboardLink(link: string, storage?: string, options?: { counted?: boolean; pass?: string }): ReturnType<Onboarding['follow']> {
     return this.#onboarding.follow(link, storage, options);
   }
 

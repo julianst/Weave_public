@@ -116,4 +116,40 @@ describe('a node with an account at a storage node', { timeout: 90_000 }, () => 
     const accounts = (storage.stats() as { accounts: number }).accounts;
     expect(accounts).toBe(1);
   });
+
+  it('gives it to them while its creator is off: the link itself lets them in at the storage node', async () => {
+    const kati = person('Kati');
+    await kati.createGroup('Night');
+    await kati.say({ space: 'Night', text: 'See you at eight' });
+    PlanStore.allowIn(storageDir, kati.identity.did);
+    await kati.useHolder({ storage: page, invite: storage.invite() });
+    await kati.goOnline();
+    expect(await until(() => !!kati.holder()?.connected)).toBe(true);
+    const made = await kati.createOnboardLink({ target: { kind: 'space', space: 'Night' }, page });
+    // What the storage node holds for her by now is all a newcomer can get: she is gone.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const dir = kati.home.dir;
+    await kati.close();
+
+    const lin = person('Lin', { holdAtLinks: true });
+    await lin.goOnline();
+    await lin.followOnboardLink(made.link);
+    expect(await until(async () => (await lin.messages('Night')).length === 1)).toBe(true);
+    expect((await lin.messages('Night'))[0]).toMatchObject({ text: 'See you at eight', by: { name: 'Kati' } });
+    await lin.say({ space: 'Night', text: 'I am in' });
+
+    // Someone with the link's code and key but no use of it gets nothing: a pass comes with a use, once.
+    const stranger = person('Stranger');
+    const { connectStorage } = await import('../src/onboard.ts');
+    const client = await connectStorage(page, page);
+    await expect(client.admitPlan(stranger.identity, made.code, 'not-a-pass')).rejects.toThrow(/no pass/);
+    client.close();
+
+    // Back on, she finds Lin there and what Lin wrote, from the storage node.
+    const again = WeaveNode.open(dir);
+    nodes.push(again);
+    await again.goOnline();
+    expect(await until(async () => (await again.messages('Night')).some((m) => m.text === 'I am in'))).toBe(true);
+    expect((await again.members('Night')).map((m) => m.name).sort()).toEqual(['Kati', 'Lin']);
+  });
 });

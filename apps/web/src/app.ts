@@ -334,13 +334,16 @@ if (onboardLink) {
     new Promise((resolve) => setTimeout(resolve, 8000)),
   ]);
 }
+/** The use's pass: shown once the account has its key, it lets it into the link's spaces at the storage node. */
+let onboardPass: string | undefined;
 /** Take a use of the link with a new account: the storage node's invitation comes back with it. */
 async function takeOnboardInvite(): Promise<string> {
   const parts = parseOnboardLink(onboardLink!)!;
   const client = await storageClient();
   try {
-    const { invite } = await client.takePlan(parts.code, planCheck(parts.secret), true);
+    const { invite, pass } = await client.takePlan(parts.code, planCheck(parts.secret), true);
     if (!invite) throw new Error('the storage node gave no invitation with this link');
+    onboardPass = pass;
     return invite;
   } finally {
     client.close();
@@ -356,7 +359,7 @@ async function followOnboard(counted: boolean): Promise<void> {
     linkListener?.(onboardLink);
     return;
   }
-  const done = await own<{ open?: { kind: string; id: string } }>('followOnboardLink', onboardLink, STORAGE_AT, { counted: true });
+  const done = await own<{ open?: { kind: string; id: string } }>('followOnboardLink', onboardLink, STORAGE_AT, { counted: true, ...(onboardPass ? { pass: onboardPass } : {}) });
   // Kept as a quick start: its route opens the project and enters the game.
   const code = parseOnboardLink(onboardLink)?.code;
   if (!done.open || !code) return;

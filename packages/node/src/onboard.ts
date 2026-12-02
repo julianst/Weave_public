@@ -1,4 +1,4 @@
-import { b64u, decodeContact, type Did, type Json, newPlanSecret, onboardLink, openPlan, parseBlobRef, parseOnboardLink, peekInvite, peekKnock, planCheck, sealPlan, type OnboardPlan, type OnboardStep } from '@weave/core';
+import { b64u, decodeContact, type Did, type Json, newPlanSecret, onboardLink, openPlan, parseBlobRef, parseOnboardLink, peekInvite, peekKnock, planCheck, sealPlan, spaceScope, type OnboardPlan, type OnboardStep } from '@weave/core';
 import { StorageClient, type PlanListing, type TextSocket } from '@weave/net';
 import type { SpaceInfo } from './backend.ts';
 import type { WeaveNode } from './node.ts';
@@ -283,11 +283,15 @@ export class Onboarding {
     // The steps: their contact link, the invites, open it, a welcome.
     const steps: OnboardStep[] = [{ do: 'account' }, { do: 'contact', link: await node.contactLink(), ...(friends ? { friends: true as const, enc: this.#core.encryptionKey() } : {}) }];
     const invites: LinkRecord['invites'] = [];
+    const admit: string[] = [];
     for (const ref of [...(space ? [space.id] : []), ...(input.also ?? [])]) {
       const link = await node.invite(ref, days * 24, { accept: input.ask === true });
       const parsed = input.ask ? peekKnock(link) : peekInvite(link);
       steps.push({ do: 'join', link, space: { id: parsed.space.id, kind: parsed.space.kind, name: parsed.space.name } });
       invites.push({ space: parsed.space.id, invite: parsed.invite });
+      // Whoever uses the link gets these from our accounts at the storage node, without this device being on. Not
+      // where each newcomer asks first: they come in when we said yes.
+      if (!input.ask) admit.push(spaceScope(parsed.space));
     }
     steps.push(open);
     const welcome = input.welcome?.trim().slice(0, 1000);
@@ -326,7 +330,7 @@ export class Onboarding {
 
     const secret = newPlanSecret();
     const code = await withStorage(storage, page, (client) =>
-      client.putPlan(node.identity, { sealed: sealPlan(plan, secret), check: planCheck(secret), ...(preview ? { preview } : {}), ...(image ? { image } : {}), ...(icon ? { icon } : {}), ...(input.uses ? { uses: input.uses } : {}), expires }),
+      client.putPlan(node.identity, { sealed: sealPlan(plan, secret), check: planCheck(secret), ...(preview ? { preview } : {}), ...(image ? { image } : {}), ...(icon ? { icon } : {}), ...(input.uses ? { uses: input.uses } : {}), expires, ...(admit.length ? { admit } : {}) }),
     ).catch((error: Error) => {
       // Nothing was made: the invites go again.
       for (const i of invites) void node.closeInvite(i.space, i.invite).catch(() => {});
@@ -395,7 +399,7 @@ export class Onboarding {
    * Follow a link with the Weave you have: one use is counted, then its steps run in order (the creator as a contact,
    * the spaces joined). Returns the space to open and the welcome. Steps already done (a space you're in) are skipped.
    */
-  async follow(text: string, storage?: string, options: { counted?: boolean } = {}): Promise<{ open?: SpaceInfo; target?: OpenTarget; joined: SpaceInfo[]; welcome?: string; play?: true }> {
+  async follow(text: string, storage?: string, options: { counted?: boolean; pass?: string } = {}): Promise<{ open?: SpaceInfo; target?: OpenTarget; joined: SpaceInfo[]; welcome?: string; play?: true }> {
     const { plan, parts, storage: at } = await this.#open(text, storage);
     const own = plan.by.did === this.#node.identity.author;
     const mySpaces = await this.#node.spaces();
@@ -404,8 +408,19 @@ export class Onboarding {
     // Weave Web took its use already, with the account it made (counted).
     // A node that has its places held where its links come from (a phone) takes its account with the link's use.
     const wantsAccount = !!this.#node.config.holdAtLinks && !this.#node.holder();
+    // The use's pass lets this node's key into the link's spaces at the storage node (the creator's accounts there),
+    // before it joins them: what they hold is there for it at once, whether a device of the creator's is on or not.
+    const admitted = async (client: StorageClient, pass?: string): Promise<void> => {
+      if (pass) await client.admitPlan(this.#node.identity, parts.code, pass).catch((error: Error) => console.error(`weave: not let in at ${new URL(at).host}: ${error.message}`));
+    };
+    // Weave Web took the use before its account had a key: its pass comes with it.
+    if (options.counted && options.pass && !inAll) await withStorage(at, parts.page, (client) => admitted(client, options.pass)).catch(() => {});
     if (!options.counted && !inAll) {
-      const { invite } = await withStorage(at, parts.page, (client) => client.takePlan(parts.code, planCheck(parts.secret), wantsAccount));
+      const { invite } = await withStorage(at, parts.page, async (client) => {
+        const taken = await client.takePlan(parts.code, planCheck(parts.secret), wantsAccount);
+        await admitted(client, taken.pass);
+        return taken;
+      });
       if (invite) await this.#node.useHolder({ storage: at, page: parts.page, invite }).catch((error: Error) => console.error(`weave: no account at ${new URL(at).host}: ${error.message}`));
     }
     if (own) {

@@ -17,6 +17,11 @@ import type { Did } from '@weave/core';
  * Taking a plan counts a use and, for someone without an account, hands out a one-time account invitation: the link is
  * the invitation, so the operator no longer makes them by hand. To take one, a client shows the key's check (a hash
  * of the key), so a preview fetch that has only the code never uses one up.
+ *
+ * A link into spaces may say which (`admit`: their scopes, which the node knows from what its creator's account holds).
+ * Each use then gives a pass, good once: whoever shows it with a proof of their key gets those spaces from the creator's
+ * accounts here, as if the creator's device had listed them (storagenode.ts). So a newcomer finds the group there when
+ * no device of its creator's is on. The pass outlives the link's last use, not its being taken back.
  */
 
 export const PLAN_CODE = /^[A-Za-z0-9]{8}$/;
@@ -34,6 +39,9 @@ const OPEN_ACCOUNTS_PER_DAY = 20;
 const DAY_MS = 86_400_000;
 const MAX_HELLO = 4000;
 const MAX_HELLOS = 1000;
+/** Spaces a link may let into, and passes not shown yet that a link keeps (the oldest go first). */
+const MAX_ADMIT = 50;
+const MAX_PASSES = 500;
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 export interface PlanPreview {
@@ -58,6 +66,10 @@ interface PlanFile {
   created: string;
   /** Boxes for the creator alone (a newcomer's contact link), for links that share no space to leave them in. */
   hellos?: string[];
+  /** The scopes of the spaces it lets into, for the creator's accounts here to give to whoever used it. */
+  admit?: string[];
+  /** Passes given with a use and not shown yet, hashed. */
+  passes?: string[];
 }
 
 /** What a game's own app is called and looks like (/play/<code>): for members, so it stays when the link is used up. */
@@ -200,10 +212,12 @@ export class PlanStore {
       // The size, from its IHDR (width and height right after the signature and the chunk's header).
       icon = { data, w: data.readUInt32BE(16), h: data.readUInt32BE(20) };
     }
+    const admit = input.admit === undefined || input.admit === null ? [] : input.admit;
+    if (!Array.isArray(admit) || admit.length > MAX_ADMIT || !admit.every((s) => isText(s, 200))) throw new Error('the spaces a link lets into are a short list of their scopes');
     const preview = previewOf(input.preview);
     let code = newCode();
     while (existsSync(this.#path(code))) code = newCode();
-    const plan: PlanFile = { code, by, sealed: input.sealed, check: hashOf(input.check), ...(preview ? { preview } : {}), ...(image && preview ? { image: true as const } : {}), ...(icon && preview ? { icon: { w: icon.w, h: icon.h } } : {}), ...(uses ? { uses } : {}), used: 0, ...(expires ? { expires } : {}), created: new Date().toISOString() };
+    const plan: PlanFile = { code, by, sealed: input.sealed, check: hashOf(input.check), ...(preview ? { preview } : {}), ...(image && preview ? { image: true as const } : {}), ...(icon && preview ? { icon: { w: icon.w, h: icon.h } } : {}), ...(uses ? { uses } : {}), used: 0, ...(expires ? { expires } : {}), created: new Date().toISOString(), ...(admit.length ? { admit: admit as string[] } : {}) };
     if (image && preview) writeFileSync(join(this.#dir, `${code}.png`), image);
     if (icon && preview) writeFileSync(join(this.#dir, `${code}.icon.png`), icon.data);
     writeJson(this.#path(code), plan);
@@ -217,7 +231,7 @@ export class PlanStore {
   }
 
   /** Take a use, with the key's check. `account`: the taker has none yet, so it gets an invitation for one. */
-  take(code: unknown, check: unknown, account: boolean, invite: () => string): { invite?: string } {
+  take(code: unknown, check: unknown, account: boolean, invite: () => string): { invite?: string; pass?: string } {
     const plan = this.#read(code);
     if (!plan || !this.#live(plan)) throw new Error('this invite link no longer works');
     const given = Buffer.from(typeof check === 'string' ? hashOf(check) : '');
@@ -228,8 +242,22 @@ export class PlanStore {
       this.#accountsToday(plan.by, true);
     }
     plan.used++;
+    // A link into spaces: a pass, for whoever took this use to be let into them here (admit).
+    const pass = plan.admit?.length ? randomBytes(18).toString('base64url') : undefined;
+    if (pass) plan.passes = [...(plan.passes ?? []), hashOf(pass)].slice(-MAX_PASSES);
     writeJson(this.#path(plan.code), plan);
-    return account ? { invite: invite() } : {};
+    return { ...(account ? { invite: invite() } : {}), ...(pass ? { pass } : {}) };
+  }
+
+  /** A pass shown, once: whose link it was and the spaces it lets into. The link may be used up by now, not taken back. */
+  admit(code: unknown, pass: unknown): { by: Did; spaces: string[] } {
+    const plan = this.#read(code);
+    const hash = typeof pass === 'string' ? hashOf(pass) : '';
+    const at = plan && !plan.revoked ? (plan.passes ?? []).indexOf(hash) : -1;
+    if (!plan || at < 0) throw new Error('that is no pass of this link');
+    plan.passes!.splice(at, 1);
+    writeJson(this.#path(plan.code), plan);
+    return { by: plan.by, spaces: plan.admit ?? [] };
   }
 
   /**

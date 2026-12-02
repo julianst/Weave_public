@@ -19,6 +19,7 @@ import { wsPeerStream, type TextSocket } from './wspeer.ts';
  *   usage                        bytes used and allowed
  *   delete                       the account and everything in it go, now
  *   sync                         the rest of the connection is a PeerSession2
+ *   plan.…                       onboarding links (storageplans.ts): put, get, take, admit, hello, hellos, revoke, list
  *
  * A token is a secret only the person can make (from their passkey's PRF value, or their recovery words), so a device
  * with nothing else finds its sealed keys. The node keeps a hash of it and can't open the box.
@@ -48,6 +49,9 @@ export const signinMessage = (handshakeHash: Uint8Array): Uint8Array => new Uint
 /** What a creator signs, as their Weave identity, to put, list or revoke onboarding links (never an account's signin). */
 export const planMessage = (handshakeHash: Uint8Array): Uint8Array => new Uint8Array([...utf8('weave/storage/plan/v1'), ...handshakeHash]);
 
+/** What someone who used a link signs, as the key they show peers, to be let into its spaces at the storage node. */
+export const admitMessage = (handshakeHash: Uint8Array): Uint8Array => new Uint8Array([...utf8('weave/storage/plan/admit/v1'), ...handshakeHash]);
+
 /** An onboarding link's plan as a creator puts it: sealed, with the key's check, and what its preview shows. */
 export interface PutPlan {
   sealed: string;
@@ -59,6 +63,8 @@ export interface PutPlan {
   icon?: string;
   uses?: number;
   expires?: string;
+  /** The scopes of the spaces it lets into: the creator's accounts at the node give them to whoever used the link. */
+  admit?: string[];
 }
 
 /** A creator's link as the storage node keeps it. */
@@ -202,9 +208,17 @@ export class StorageClient {
   }
 
   /** Use a link (with the key's check); `account`: one is needed, and its invitation comes back. */
-  async takePlan(code: string, check: string, account: boolean): Promise<{ invite?: string }> {
-    const { invite } = await this.#ask({ t: 'plan.take', code, check, account });
-    return typeof invite === 'string' ? { invite } : {};
+  async takePlan(code: string, check: string, account: boolean): Promise<{ invite?: string; pass?: string }> {
+    const { invite, pass } = await this.#ask({ t: 'plan.take', code, check, account });
+    return { ...(typeof invite === 'string' ? { invite } : {}), ...(typeof pass === 'string' ? { pass } : {}) };
+  }
+
+  /**
+   * Show a use's pass, as the key this node shows peers: the link's creator's accounts here give its spaces to that key
+   * from now on, without a device of the creator's having to be on.
+   */
+  async admitPlan(identity: SigningIdentity, code: string, pass: string): Promise<void> {
+    await this.#ask({ t: 'plan.admit', code, pass, id: identity.did, sig: b64u.encode(sign(admitMessage(this.#channel.handshakeHash), identity.keys.secretKey)) });
   }
 
   /** Leave a box for a link's creator (with the key's check): for a link to a person, which shares no space. */
