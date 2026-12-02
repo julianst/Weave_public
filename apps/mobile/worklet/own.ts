@@ -76,7 +76,8 @@ export class Own {
   #node?: WeaveNode;
   #stopReconciling?: () => void;
   #watching?: AbortController;
-  #allowed = webMethods(PHONE_METHODS);
+  // A node of its own has its own account at a storage node (a browser's has one from the start, a paired phone none).
+  #allowed: ReadonlySet<string> = new Set([...webMethods(PHONE_METHODS), 'heldAt', 'holdAt', 'stopHolding']);
   /** Where boards' client services' views are served on this phone, and the screen's connections to it. */
   #lenses?: Promise<Listener>;
   #open = new Set<Pipe>();

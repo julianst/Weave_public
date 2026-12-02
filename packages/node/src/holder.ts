@@ -26,6 +26,8 @@ export interface HolderCore {
   home(): Home;
   /** Where the account is kept. */
   file(): string;
+  /** The account is gone: nothing of it is kept. */
+  forget(): void;
   replica(): Replica;
   blobs(): BlobSource;
   files(): FileSource;
@@ -98,6 +100,35 @@ export class Holder {
       client.close();
     }
     if (this.#running) void this.#connect();
+  }
+
+  /** Give the account up: it and what it holds are deleted at the storage node, and nothing of it is kept here. */
+  async leave(): Promise<void> {
+    const record = this.#record();
+    if (!record) return;
+    this.#session?.close();
+    this.#session = undefined;
+    // Forgotten first: a session that closes must not connect again while the account goes.
+    this.#stored = null;
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    try {
+      const client = await StorageClient.connect(await this.#core.socket(record.storage, record.page));
+      try {
+        await client.signIn(accountOf(record.account));
+        await client.deleteAccount();
+      } finally {
+        client.close();
+      }
+    } catch (error) {
+      // Not reached: the account stays ours, to give up once the storage node is there again.
+      this.#stored = record;
+      if (this.#running) void this.#connect();
+      throw new Error(`the account at ${new URL(record.storage).host} couldn't be deleted (${(error as Error).message}): try again when it can be reached`);
+    }
+    this.#core.forget();
+    this.#sent = '';
+    this.#why = undefined;
   }
 
   /** Online: connect, and stay connected. */

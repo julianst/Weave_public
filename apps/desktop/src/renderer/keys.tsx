@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AgentAvatar } from './avatar.tsx';
 import { AgentAvatarEditor } from './avatar-editor.tsx';
-import type { BackupInfo, IdentityInfo, KeeperFriend, KeepersInfo, KeyInfo, LensKindInfo, Profile, ReachInfo, SignInStatus, Status } from '@weave/node/client';
+import type { BackupInfo, HeldAtInfo, IdentityInfo, KeeperFriend, KeepersInfo, KeyInfo, LensKindInfo, Profile, ReachInfo, SignInStatus, Status } from '@weave/node/client';
 import { Icon } from './icons.tsx';
 import { ago, api, bridge, bump, openedEnrollLink, shortDid, useApi } from './lib.ts';
 import { ask, attempt, AsyncButton, Modal, WeaveMark, Info, toast } from './ui.tsx';
@@ -1010,6 +1010,46 @@ function WhoReaches() {
   );
 }
 
+/**
+ * Where this Weave's places are held while this computer can't be reached (a storage node, as Weave Web uses one):
+ * someone on a phone's mobile network often reaches no computer at home, and gets them from there.
+ */
+function HeldAt() {
+  const { t } = useTexts();
+  const { data: held, reload } = useApi(() => api<HeldAtInfo | null>('heldAt'), []);
+  const [storage, setStorage] = useState('');
+  const [invite, setInvite] = useState('');
+  if (held === undefined) return null;
+  const host = (address: string) => new URL(address).host;
+  const start = () => attempt(() => api<HeldAtInfo>('holdAt', { storage, invite }).then((now) => (reload(), toast(t('holder.started', { host: host(now.storage) })))));
+  const stop = async () => void ((await ask(t('holder.stop.confirm', { host: host(held!.storage) }), t('holder.stop'))) && (await attempt(() => api('stopHolding').then(reload), t('holder.stopped'))));
+  return (
+    <fieldset>
+      <legend>{t('holder.legend')}</legend>
+      <p className="small">{t('holder.about')}</p>
+      {held ? (
+        <div className="field-row">
+          <span className="grow">
+            <b>{t('holder.at', { host: host(held.storage) })}</b>{' '}
+            <span className="small muted" title={held.why}>
+              {t(held.connected ? 'holder.connected' : 'holder.offline')}
+            </span>
+          </span>
+          <AsyncButton onClick={stop}>{t('holder.stop')}</AsyncButton>
+        </div>
+      ) : (
+        <div className="field-row">
+          <label htmlFor="held-storage">{t('holder.address')}</label>
+          <input id="held-storage" className="grow" value={storage} placeholder="storage.martl.io" onChange={(e) => setStorage(e.target.value)} />
+          <label htmlFor="held-invite">{t('holder.invite')}</label>
+          <input id="held-invite" value={invite} placeholder={t('holder.invite.hint')} onChange={(e) => setInvite(e.target.value)} />
+          <AsyncButton onClick={start}>{t('holder.start')}</AsyncButton>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 /** Your front door, while you have an always-on node: what it is, and its link to give anyone. */
 function FrontDoor() {
   const { t } = useTexts();
@@ -1407,6 +1447,8 @@ export function KeysView() {
       {/* Pairing more phones is for the computer itself; a phone may not. */}
       {!bridge.phone && !bridge.ownPhone && !web && <PhonesBox />}
       <WhoReaches />
+      {/* A browser's node has its storage node from the start. */}
+      {!web && <HeldAt />}
       {/* What needs a computer that stays on, or its programs: not in a browser. */}
       {!web && (
         <>

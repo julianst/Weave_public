@@ -369,6 +369,15 @@ export interface LaunchingWebsiteInfo {
   error?: string;
 }
 
+/** Where this Weave's places are held for it while it is away or can't be reached: its account at a storage node (holder.ts). */
+export interface HeldAtInfo {
+  /** The storage node's address. */
+  storage: string;
+  connected: boolean;
+  /** Why it isn't connected, as the last try said. */
+  why?: string;
+}
+
 /** A release of a project, as it can be started as a service. */
 /** Who reaches your computer, and whether you have a front door (see WeaveNode.reach). */
 export interface ReachInfo {
@@ -2780,6 +2789,15 @@ export interface Backend {
   updateSettings(input: { auto: boolean }): Promise<{ auto: boolean }>;
   reach(): Promise<ReachInfo>;
   setReach(input: { anyone: boolean }): Promise<ReachInfo>;
+  /** Where this Weave's places are held for it, if anywhere. */
+  heldAt(): Promise<HeldAtInfo | null>;
+  /**
+   * Have this Weave's places held at a storage node (Weave Web's own unless one is named): an account there, with its
+   * invitation where it asks for one. Whoever can't reach this computer gets them from there, as its members allow.
+   */
+  holdAt(input: { storage?: string; invite?: string }): Promise<HeldAtInfo>;
+  /** Stop: the account and what it holds are deleted there. */
+  stopHolding(): Promise<null>;
   /** This computer's own settings, about no space: the UI's language (absent: the system's). The main process and the daemon read the same one. */
   preferences(): Promise<Preferences>;
   setPreferences(input: { language?: LanguageSetting }): Promise<Preferences>;
@@ -2952,7 +2970,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'identityInfo', 'keys', 'revokeKey', 'rotateRoot', 'harnesses', 'connectHarness', 'dismissHarnesses', 'requestPermission', 'requestHand', 'permissionRequests', 'answerPermission', 'openInApp',
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',
   'desk', 'deskFolder', 'setupDesk', 'routines', 'setRoutine', 'removeRoutine', 'runRoutine',
-  'projectApp', 'publishApp', 'releaseApp', 'releaseService', 'appReleases', 'artifactLines', 'artifactReleases', 'releaseArtifact', 'publishArtifact', 'websiteEnv', 'updateCheck', 'updateFetch', 'updateState', 'updateReady', 'updateSettings', 'reach', 'setReach', 'preferences', 'setPreferences', 'websites', 'closeWebsite', 'visitWebsite', 'websitePass', 'leaveWebsite', 'websiteChat', 'sayOnWebsite',
+  'projectApp', 'publishApp', 'releaseApp', 'releaseService', 'appReleases', 'artifactLines', 'artifactReleases', 'releaseArtifact', 'publishArtifact', 'websiteEnv', 'updateCheck', 'updateFetch', 'updateState', 'updateReady', 'updateSettings', 'reach', 'setReach', 'heldAt', 'holdAt', 'stopHolding', 'preferences', 'setPreferences', 'websites', 'closeWebsite', 'visitWebsite', 'websitePass', 'leaveWebsite', 'websiteChat', 'sayOnWebsite',
   'createTier', 'setTier', 'gumroad', 'connectGumroad', 'disconnectGumroad', 'sellTierOnGumroad', 'tiers', 'requestMembership', 'membershipRequests', 'grantMembership', 'declineMembership', 'memberships',
   'createBadgeSeries', 'setBadgeSeries', 'badgeSeries', 'giveBadge', 'publishBadgeNote', 'badges', 'transferBadge',
   'marks', 'markServices', 'addMarks', 'removeMarks', 'setOfficial', 'hints', 'hintServices', 'addHints', 'setHints', 'removeHints', 'seen',

@@ -110,5 +110,10 @@ describe('a node with an account at a storage node', { timeout: 90_000 }, () => 
     const again = WeaveNode.open(dir);
     nodes.push(again);
     expect(again.holder()).toMatchObject({ storage: page, connected: false });
+    // Given up: the account is deleted there, and the node has none.
+    expect(await again.stopHolding()).toBeNull();
+    expect(await again.heldAt()).toBeNull();
+    const accounts = (storage.stats() as { accounts: number }).accounts;
+    expect(accounts).toBe(1);
   });
 });

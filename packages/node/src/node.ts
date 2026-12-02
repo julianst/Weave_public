@@ -103,7 +103,7 @@ import { WeaveError, timed, type AppAsset } from '@weave/core';
 import { shippedPacks, SHIPPED_DIR } from './shipped.ts';
 import { SwarmNode, type SpaceAccess } from '@weave/net';
 import { Holder } from './holder.ts';
-import { Onboarding, storageSocket } from './onboard.ts';
+import { Onboarding, storageFor, storageSocket, WEB_PAGE } from './onboard.ts';
 import {
   noAgentError,
   type AgentInfo,
@@ -126,6 +126,7 @@ import {
   type ServiceSettingsInfo,
   type ShippedServiceInfo,
   type ArtifactInfo,
+  type HeldAtInfo,
   type ReachInfo,
   type FetcherInfo,
   type ServiceInfo,
@@ -890,6 +891,7 @@ export class WeaveNode implements Backend {
   #holder: Holder = new Holder({
     home: () => this.home,
     file: () => joinPath(this.home.dir, 'holder.json'),
+    forget: () => rmSync(joinPath(this.home.dir, 'holder.json'), { force: true }),
     replica: () => this.replica,
     blobs: () => this.blobs,
     files: () => this.files,
@@ -908,6 +910,28 @@ export class WeaveNode implements Backend {
   async useHolder(input: { storage: string; page?: string; invite?: string }): Promise<NonNullable<ReturnType<Holder['info']>>> {
     await this.#holder.register({ storage: input.storage, page: input.page, invite: input.invite ?? 'open' });
     return this.#holder.info()!;
+  }
+
+  async heldAt(): Promise<HeldAtInfo | null> {
+    return this.#holder.info() ?? null;
+  }
+
+  async holdAt(input: { storage?: string; invite?: string } = {}): Promise<HeldAtInfo> {
+    // Weave Web's own storage node, reached as its page reaches it; another one as the page it serves itself.
+    const named = input.storage?.trim();
+    let storage: string;
+    try {
+      storage = named ? new URL(/^https?:/.test(named) ? named : `https://${named}`).origin : storageFor(WEB_PAGE);
+    } catch {
+      throw new Error("that isn't a storage node's address, like https://storage.example.org");
+    }
+    const page = storage === storageFor(WEB_PAGE) ? WEB_PAGE : storage;
+    return this.useHolder({ storage, page, invite: input.invite?.trim() || undefined });
+  }
+
+  async stopHolding(): Promise<null> {
+    await this.#holder.leave();
+    return null;
   }
 
   /** Onboarding links: making them, following them, and following back who comes in with one (onboard.ts). */
