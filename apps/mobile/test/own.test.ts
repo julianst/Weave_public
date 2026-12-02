@@ -5,7 +5,11 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PlanStore, StorageNode, storageServer, type StorageNetwork } from '@weave/node';
+import { people } from '../../../packages/node/test/helpers/people.ts';
 import { buildOwnWorker } from '../build-node.ts';
+
+const { person } = people('own-worker');
 
 /*
  * The phone app's worker with a node of its own (worklet/own.ts), packed and run on real Bare, spoken to as the screen
@@ -106,6 +110,34 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     expect((await fetch(address, { headers: { range: `bytes=${bytes.length}-` } })).status).toBe(416);
     // Without its key nothing of a file leaves the port.
     expect((await fetch(`${base}${root}?k=${'A'.repeat(43)}&s=${file.size}&t=video%2Fmp4`)).status).toBe(504);
+
+    // A link to join that someone sent (https://…/j/<code>#…): the phone's node asks the link's storage node what it
+    // is, over a WebSocket and by the address's origin, neither of which Bare has by itself.
+    const store = mkdtempSync(join(tmpdir(), 'weave-own-storage-'));
+    const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
+    const storage = await StorageNode.open({ dir: store, network });
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const page = `http://127.0.0.1:${(probe.address() as AddressInfo).port}`;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const served = storageServer(storage, { origins: [page] });
+    await new Promise<void>((resolve) => served.listen(Number(new URL(page).port), '127.0.0.1', resolve));
+    try {
+      const martl = person('martl');
+      await martl.createProject({ name: 'Pferderennen' });
+      PlanStore.allowIn(store, martl.identity.did);
+      const made = await martl.createOnboardLink({ project: 'Pferderennen', page, welcome: 'Komm rein' });
+      const look = await phone.ask('call', { method: 'lookAtOnboardLink', args: [made.link] });
+      expect(look).toMatchObject({ by: { name: 'martl' }, title: 'Pferderennen', welcome: 'Komm rein', mine: false, spaces: [{ name: 'Pferderennen', member: false }] });
+      // Each time over a connection of its own: the storage node's first words are heard every time, also when they
+      // come in with the answer that opens the connection.
+      for (let i = 0; i < 12; i++) expect(await phone.ask('call', { method: 'lookAtOnboardLink', args: [made.link] })).toMatchObject({ title: 'Pferderennen' });
+    } finally {
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      rmSync(store, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
     await phone.stop();
 
     phone = await worker();

@@ -36,6 +36,7 @@
     "bare-sqlite": "^0.1.8",
     "bare-stream": "^2.13.4",
     "bare-tcp": "^2.6.1",
+    "bare-ws": "^3.3.0",
     "hyperdht": "^6.35.0",
     "hyperswarm": "^4.17.2"
   },

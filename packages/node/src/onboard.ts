@@ -153,7 +153,12 @@ export async function connectStorage(storage: string, page: string): Promise<Sto
   const ws = program ? new WebSocket(url, { headers: { origin: new URL(page).origin } } as unknown as string[]) : new WebSocket(url);
   await new Promise<void>((resolve, reject) => {
     ws.addEventListener('open', () => resolve());
-    ws.addEventListener('error', () => reject(new Error(`the storage node at ${new URL(storage).host} can't be reached`)));
+    ws.addEventListener('error', (event) => {
+      // A program's WebSocket says why (a browser's doesn't): the name wasn't found, the connection was refused, the certificate.
+      const why = (event as { error?: Error & { cause?: Error } }).error;
+      const said = [why?.message, why?.cause?.message].filter(Boolean).join(': ');
+      reject(new Error(`the storage node at ${new URL(storage).host} can't be reached${said ? ` (${said})` : ''}`));
+    });
   });
   return StorageClient.connect({
     send: (text) => ws.send(text),
