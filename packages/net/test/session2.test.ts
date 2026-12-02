@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createIdentity, Replica, signContentEventV2, type SigningIdentity, type WireItemV2 } from '@weave/core';
+import { createIdentity, eventId, Replica, signContentEventV2, type SigningIdentity, type WireItemV2 } from '@weave/core';
 import { duplexPair, legacyTag, PeerSession, PeerSession2, spaceTag, WIRE_VERSION, type HeldSpace, type Message2 } from '../src/index.ts';
 
 /** A node for these tests: a replica, a person, and the spaces it holds with their keys. */
@@ -72,6 +72,79 @@ describe('PeerSession2: members-only sync', () => {
     expect(texts(a, 'group:a')).toEqual(['for a', 'from b']);
     expect(texts(b, 'group:b')).toEqual([]);
     expect(texts(b, 'public')).toEqual(['for all']);
+  });
+
+  it("sends a key's v1 log only where some of it belongs: not one of nothing but other places and direct chats", async () => {
+    const a = peer('group:a', 'project:p');
+    const b = peer('group:a');
+    // Three keys with history from before v2, each its own chain: one with something public in it, one that wrote in
+    // the group both hold, and one that wrote only in a project and a direct chat b has no part in.
+    const open = createIdentity();
+    const inGroup = createIdentity();
+    const elsewhere = createIdentity();
+    a.replica.append(open, { kind: 'weave.profile', scope: 'public', body: { name: 'Open' } });
+    a.replica.append(open, { kind: 'weave.sealed', scope: 'project:p', body: { box: 'x' } });
+    a.replica.append(inGroup, { kind: 'weave.sealed', scope: 'group:a', body: { box: 'y' } });
+    a.replica.append(elsewhere, { kind: 'weave.sealed', scope: 'project:p', body: { box: 'z' } });
+    a.replica.append(elsewhere, { kind: 'weave.sealed', scope: 'direct:d', body: { box: 'w' } });
+    const { close } = connect(a, b);
+    await settle(a, b);
+    expect(b.replica.number(open.did)).toBe(2); // whole, as a chain goes: the part of it that is public is needed
+    expect(b.replica.number(inGroup.did)).toBe(1);
+    expect(b.replica.number(elsewhere.did)).toBe(0);
+    close();
+    // Once b holds the project too, that log is for it as well.
+    b.spaces.push({ space: 'project:p', keys: [KEYS['project:p']] });
+    const again = connect(a, b);
+    await settle(a, b);
+    expect(b.replica.number(elsewhere.did)).toBe(2);
+    again.close();
+  });
+
+  it("sends what a key re-signed with its v1 original as proof, and nothing of the key's v1 log", async () => {
+    const a = peer('group:a', 'project:p');
+    // A key from before v2, moved over as v0.4 did it: every v1 event of its one log signed again as v2 (`was`), each in
+    // the space it belongs to. Its log holds a public profile, and what it wrote in a project and a direct chat.
+    const old = createIdentity();
+    const resign = (v1: ReturnType<Replica['append']>, space: string) => {
+      const signed = signContentEventV2(old, { n: v1.seq, kind: v1.kind, space, body: v1.body, time: v1.time, was: eventId(v1) });
+      expect(a.replica.ingest({ e: signed.event, b: signed.body }).status).toBe('accepted');
+    };
+    const profile = a.replica.append(old, { kind: 'weave.profile', scope: 'public', body: { name: 'Old' } });
+    const inProject = a.replica.append(old, { kind: 'weave.sealed', scope: 'project:p', body: { box: 'project' } });
+    const inChat = a.replica.append(old, { kind: 'weave.sealed', scope: 'direct:d', body: { box: 'chat' } });
+    resign(profile, 'public');
+    resign(inProject, 'project:p');
+    resign(inChat, 'direct:d');
+    expect(a.replica.restated(old.did)).toBe(true);
+
+    // Someone in a group with a, and in neither the project nor the chat: the profile, under its old id, and no more.
+    const b = peer('group:a');
+    const first = connect(a, b);
+    await settle(a, b);
+    expect(b.replica.events((r) => r.signer === old.did).map((r) => [r.v, r.id, r.scope, r.body])).toEqual([[2, eventId(profile), 'public', { name: 'Old' }]]);
+    expect(b.replica.store.head(old.did)).toBeUndefined();
+    expect(b.replica.store.original!(old.did, inChat.seq)).toBeUndefined();
+    expect(b.replica.store.original!(old.did, inProject.seq)).toBeUndefined();
+    first.close();
+
+    // b hands it on the same way, to someone who never met a.
+    const c = peer('group:a');
+    const second = connect(b, c);
+    await settle(b, c);
+    expect(c.replica.events((r) => r.signer === old.did).map((r) => r.id)).toEqual([eventId(profile)]);
+    second.close();
+
+    // A node from before this says nothing of proofs: it gets the log, as it always did (it takes the profile no other way).
+    const before = peer('group:a');
+    const [sa, sb] = duplexPair();
+    const left = new PeerSession2(a.replica, sa, { access: { spaces: () => a.spaces } });
+    const right = new PeerSession2(before.replica, sb, { access: { spaces: () => before.spaces }, proofs: false });
+    await settle(a, before);
+    expect(before.replica.store.head(old.did)?.seq).toBe(3);
+    expect(before.replica.events((r) => r.signer === old.did && r.scope === 'public').map((r) => [r.v, r.id])).toEqual([[2, eventId(profile)]]);
+    left.close();
+    right.close();
   });
 
   it('never hands a space to an outsider, even one connected to both members', async () => {

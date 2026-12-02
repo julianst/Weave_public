@@ -28,8 +28,11 @@ const home = () => {
 describe('someone whose history is from before v0.4', () => {
   it('shows by their name to a node that never saw v0.3', async () => {
     const dir = home();
-    // martl as v0.3 wrote him: his name in a v1 profile.
+    // martl as v0.3 wrote him: his name in a v1 profile, and in the same log (v1 had one per key) what he wrote in a
+    // project of his own.
     const before = WeaveNode.init('martl', dir, { writeVersion: 1 });
+    await before.createProject({ name: 'Privat' });
+    await before.say({ space: 'Privat', text: 'only for this project' });
     await before.close();
     const store = new SqliteStore(join(dir, 'weave.db'));
     store.setMeta('migrated', '');
@@ -38,6 +41,9 @@ describe('someone whose history is from before v0.4', () => {
     const martl = WeaveNode.open(dir);
     nodes.push(martl);
     await martl.createGroup('Familie');
+    const device = martl.identity.did;
+    expect(martl.replica.store.range(device, 1).some((e) => e.scope.startsWith('project:'))).toBe(true);
+    expect(martl.replica.restated(device)).toBe(true);
 
     const liane = WeaveNode.init('Liane', home());
     nodes.push(liane);
@@ -49,6 +55,10 @@ describe('someone whose history is from before v0.4', () => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       expect(liane.nameOf(martl.identity.author)).toBe('martl');
       expect((await liane.members('Familie')).map((m) => m.name)).toEqual(expect.arrayContaining(['martl', 'Liane']));
+      // She has his name without his old log: nothing of his project came with it, not even that it is there.
+      expect(liane.replica.store.head(device)).toBeUndefined();
+      expect(liane.replica.signers().flatMap((signer) => liane.replica.eventsBy(signer)).filter((r) => r.scope.startsWith('project:'))).toEqual([]);
+      expect(liane.replica.store.all2().filter(({ event }) => event.space.startsWith('project:'))).toEqual([]);
     } finally {
       left.close();
       right.close();

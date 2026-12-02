@@ -133,6 +133,45 @@ describe('v2 events in the replica', () => {
     expect(fresh.ingest({ e: rewrite.event, b: rewrite.body }).status).not.toBe('accepted');
   });
 
+  it('takes a re-signed event with the v1 event it restates as its proof, without the log that event is in', () => {
+    const { laptop, replica } = person();
+    // The key's v1 log: something of another place first, then the post. Only the post is anyone else's business.
+    replica.append(laptop, { kind: 'weave.sealed', scope: 'direct:d', body: { box: 'private' } });
+    const post = replica.append(laptop, { kind: 'weave.post', body: { title: 'old' } });
+    const resigned = signContentEventV2(laptop, { n: post.seq, kind: 'weave.post', space: 'public', body: { title: 'old' }, time: post.time, was: eventId(post) });
+    expect(replica.ingest({ e: resigned.event, b: resigned.body }).status).toBe('accepted');
+    expect(replica.proofOf(resigned.event)).toEqual(post);
+    expect(replica.restated(laptop.did)).toBe(false); // the direct chat's event has no re-signing here
+
+    // Someone who holds nothing of that log: who the key is (the root's own log), then the event with its proof.
+    const fresh = new Replica();
+    for (const r of replica.events((r) => r.signer !== laptop.did)) fresh.ingest(r);
+    expect(fresh.ingest({ e: resigned.event }).status).toBe('pending'); // alone, it waits as before
+    expect(fresh.ingest({ e: resigned.event, w: post }).status).toBe('accepted');
+    expect(fresh.events((r) => r.kind === 'weave.post').map((r) => [r.v, r.id, r.body])).toEqual([[2, eventId(post), { title: 'old' }]]);
+    // Nothing of the log came with it, and the proof is there to hand on.
+    expect(fresh.store.head(laptop.did)).toBeUndefined();
+    expect(fresh.heads()[laptop.did]).toBeUndefined();
+    expect(fresh.proofOf(resigned.event)).toEqual(post);
+    expect(fresh.forks.size).toBe(0);
+
+    // A proof that isn't the event it names, or another key's, or with a bad signature, proves nothing.
+    const other = new Replica();
+    for (const r of replica.events((r) => r.signer !== laptop.did)) other.ingest(r);
+    const stranger = person();
+    const theirs = stranger.replica.append(stranger.laptop, { kind: 'weave.post', body: { title: 'old' } });
+    expect(other.ingest({ e: resigned.event, w: theirs }).status).toBe('pending');
+    expect(other.ingest({ e: resigned.event, w: { ...post, sig: theirs.sig } }).status).toBe('pending');
+    const rewrite = signContentEventV2(laptop, { n: post.seq, kind: 'weave.post', space: 'public', body: { title: 'rewritten' }, time: post.time, was: eventId(post) });
+    expect(other.ingest({ e: rewrite.event, b: rewrite.body, w: post }).status).toBe('rejected');
+    expect(other.events((r) => r.kind === 'weave.post')).toEqual([]);
+
+    // The log arriving later (one of the person's own devices would send it) changes nothing of what shows.
+    for (const event of replica.store.range(laptop.did, 1)) expect(fresh.ingest(event).status).toBe('accepted');
+    expect(fresh.events((r) => r.kind === 'weave.post').map((r) => r.v)).toEqual([2]);
+    expect(fresh.forks.size).toBe(0);
+  });
+
   it("doesn't let another key take an event's id with was (94YOOwAC)", () => {
     const victim = person();
     const other = new Replica();

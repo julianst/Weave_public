@@ -30,6 +30,13 @@ export interface LogStore {
   range(signer: Did, from: number, to?: number): WeaveEvent[];
   append(event: WeaveEvent): void;
   signers(): Did[];
+  /**
+   * A key's v1 event held by itself, apart from its log: the original that a re-signed (v2, `was`) event restates,
+   * kept as that event's proof where the key's log isn't held (and to hand on with it). Not part of the log: `head`,
+   * `get`, `range` and `signers` know nothing of it.
+   */
+  original?(signer: Did, seq: number): WeaveEvent | undefined;
+  putOriginal?(event: WeaveEvent): void;
 
   /** Store a checked v2 event under its canonical id. */
   add2(item: StoredV2): void;
@@ -93,6 +100,15 @@ export class MemoryV2 {
   #bodies = new Map<string, Json>();
   #forgotten = new Set<string>();
   #kept = new Map<string, Map<string, string>>();
+  #originals = new Map<string, WeaveEvent>();
+
+  original(signer: Did, seq: number): WeaveEvent | undefined {
+    return this.#originals.get(`${signer} ${seq}`);
+  }
+
+  putOriginal(event: WeaveEvent): void {
+    this.#originals.set(`${event.signer} ${event.seq}`, event);
+  }
 
   add2(item: StoredV2): void {
     const { id, event } = item;

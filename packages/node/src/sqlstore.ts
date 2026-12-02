@@ -46,6 +46,7 @@ CREATE INDEX IF NOT EXISTS events2_cs ON events2 (signer, space, json_extract(js
 CREATE TABLE IF NOT EXISTS bodies (hash TEXT PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS forgotten (hash TEXT PRIMARY KEY, time TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS keep (stream TEXT NOT NULL, tag TEXT NOT NULL, data TEXT NOT NULL, time TEXT NOT NULL, PRIMARY KEY (stream, tag));
+CREATE TABLE IF NOT EXISTS originals (signer TEXT NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (signer, seq));
 `;
 
 /** The values a statement takes. */
@@ -152,6 +153,27 @@ export class SqlStore implements LogStore {
 
   signers(): Did[] {
     return [...this.#heads.keys()];
+  }
+
+  /** v1 originals held apart from their logs (LogStore.original). A home opened only to read, from before the table was: none. */
+  #originals?: { get: SqlStatement; put: SqlStatement } | null;
+  #originalsTable(): { get: SqlStatement; put: SqlStatement } | null {
+    if (this.#originals !== undefined) return this.#originals;
+    try {
+      this.#originals = { get: this.db.prepare('SELECT json FROM originals WHERE signer = ? AND seq = ?'), put: this.db.prepare('INSERT OR IGNORE INTO originals (signer, seq, json) VALUES (?, ?, ?)') };
+    } catch {
+      this.#originals = null;
+    }
+    return this.#originals;
+  }
+
+  original(signer: Did, seq: number): WeaveEvent | undefined {
+    const row = this.#originalsTable()?.get.get(signer, seq) as { json: string } | undefined;
+    return row ? (JSON.parse(row.json) as WeaveEvent) : undefined;
+  }
+
+  putOriginal(event: WeaveEvent): void {
+    this.#originalsTable()?.put.run(event.signer, event.seq, JSON.stringify(event));
   }
 
   add2({ id, event }: StoredV2): void {

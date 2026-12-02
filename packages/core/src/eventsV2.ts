@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { b64u, canonicalJson, utf8, type Json } from './bytes.ts';
 import { isDid, publicKeyFromDid, sign, verify, type Did } from './keys.ts';
-import type { SigningIdentity } from './events.ts';
+import type { SigningIdentity, WeaveEvent } from './events.ts';
 
 /*
  * The v2 event format (spec: "Scaling: the v2 wire format"). Defined and tested
@@ -310,6 +310,13 @@ export const canonicalIdV2 = (event: EventV2): string => event.was ?? eventIdV2(
 export interface WireItemV2 {
   e: EventV2;
   b?: Json;
+  /**
+   * For an event that re-signs a v1 event (`was`): that v1 event itself, as its proof where the key's v1 log isn't
+   * held (a content event's body is in it, so `b` isn't sent beside it). A v1 log is one chain over everything its
+   * key wrote, in every place: it stays with those it is for, and what others need of it travels like this, one event
+   * at a time, in the space it belongs to.
+   */
+  w?: WeaveEvent;
 }
 
 export const isWireItemV2 = (value: unknown): value is WireItemV2 => !!value && typeof value === 'object' && (value as { e?: { v?: unknown } }).e?.v === 2;

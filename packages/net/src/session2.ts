@@ -211,6 +211,19 @@ const MAX_IDS = 10_000;
 /** How far back a space's content is compared on connect. */
 export const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** The scopes of a key's v1 events, read once per length of its log (v1 logs hardly grow any more). */
+const scopesOfV1 = new WeakMap<Replica, Map<Did, { seq: number; scopes: Set<string> }>>();
+function v1Scopes(replica: Replica, signer: Did): Set<string> {
+  let known = scopesOfV1.get(replica);
+  if (!known) scopesOfV1.set(replica, (known = new Map()));
+  const seq = replica.store.head(signer)?.seq ?? 0;
+  const had = known.get(signer);
+  if (had?.seq === seq) return had.scopes;
+  const scopes = new Set(replica.store.range(signer, 1).map((event) => event.scope));
+  known.set(signer, { seq, scopes });
+  return scopes;
+}
+
 /** The key a space's tags are made with, derived from one of its keys (so the tag never shows the key itself). */
 export const authKey = (key: Uint8Array): Uint8Array => sha256(new Uint8Array([...utf8('weave/auth/v2'), ...key]));
 
@@ -279,8 +292,12 @@ export class PeerSession2 implements FilePeer {
   #peerTags?: unknown[];
   /** The peer reconciles by ranges (stage 7); else it gets id lists. */
   #peerNeg = false;
+  /** The peer takes a re-signed event with the v1 event it restates as its proof (`proofs` in its hello). */
+  #peerProofs = false;
   /** Set false to speak only id lists (as v0.4–v0.9 do): for tests of the fallback. */
   readonly neg: boolean;
+  /** Set false to say nothing of `proofs` (as nodes before it do): for tests of what such a peer gets. */
+  readonly proofs: boolean;
   /** Asking a keeper again is due (after it was told to let go, or gave something back). */
   #keepSoon?: ReturnType<typeof setTimeout>;
   /** Asked once more after telling a keeper to let go, so the node knows that it did (once per connection). */
@@ -304,9 +321,10 @@ export class PeerSession2 implements FilePeer {
   #unsubscribe: () => void;
   #closed = false;
 
-  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; files?: FileSource; neg?: boolean }) {
+  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; files?: FileSource; neg?: boolean; proofs?: boolean }) {
     this.replica = replica;
     this.neg = options.neg !== false;
+    this.proofs = options.proofs !== false;
     this.stream = stream;
     this.blobs = options.blobs;
     this.files = options.files;
@@ -422,7 +440,7 @@ export class PeerSession2 implements FilePeer {
     if (this.#peerVersion !== null && !this.#speaks()) return;
     const tags = this.#access.spaces().flatMap((held) => held.keys.map((key) => this.#tag(held, key, this.#role)));
     const id = this.#ourId();
-    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : [])];
+    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : []), ...(this.proofs ? ['proofs'] : [])];
     this.#send({ t: 'hello', v: WIRE_VERSION, tags, ...(features.length ? { features } : {}), ...(id ? { id } : {}) });
     // Spaces new here may be ones the peer already said it holds.
     if (this.#peerTags) this.#hello(this.#peerTags);
@@ -607,6 +625,7 @@ export class PeerSession2 implements FilePeer {
         if (v2 && Array.isArray(message.tags)) {
           this.#peerNeg = this.neg && Array.isArray(message.features) && message.features.includes('neg');
           this.#peerFiles = !!this.files && Array.isArray(message.features) && message.features.includes('files');
+          this.#peerProofs = Array.isArray(message.features) && message.features.includes('proofs');
           this.#filesIn();
           this.#peerId = this.#theirId(message.id);
           this.#hello(message.tags, v === WIRE_VERSION);
@@ -1028,13 +1047,17 @@ export class PeerSession2 implements FilePeer {
   }
 
   #sendItems(items: WireItemV2[]): void {
-    const out = items.filter((item) => {
+    const out: WireItemV2[] = [];
+    for (const item of items) {
       const id = canonicalIdV2(item.e);
-      const withBody = 'b' in item || item.e.class === 'control';
-      if (this.#peerHas.has(`${id}+body`) || (!withBody && this.#peerHas.has(id))) return false;
+      // A re-signed event goes with the v1 event it restates, where the peer takes that as its proof: it then needs
+      // nothing of the key's v1 log (its body is in the v1 event, so it isn't sent twice).
+      const proof = this.#peerProofs ? this.replica.proofOf(item.e) : undefined;
+      const withBody = 'b' in item || item.e.class === 'control' || !!proof;
+      if (this.#peerHas.has(`${id}+body`) || (!withBody && this.#peerHas.has(id))) continue;
       this.#peerHas.add(withBody ? `${id}+body` : id);
-      return true;
-    });
+      out.push(proof ? { e: item.e, w: proof } : item);
+    }
     for (let i = 0; i < out.length; i += BATCH) this.#send({ t: 'items', items: out.slice(i, i + BATCH) });
   }
 
@@ -1049,6 +1072,19 @@ export class PeerSession2 implements FilePeer {
     return this.#peerVersion === 1 || this.replica.store.number2(signer) === 0 || !this.replica.authority.grant(signer) || this.replica.store.range(signer, 1, 1).length > 0;
   }
 
+  /**
+   * Does a key's v1 log go to this peer? Not where the peer takes re-signed events with their v1 originals as proof
+   * (`proofs`) and the whole log is re-signed: then each of its events goes where it belongs, as v2, and the log
+   * (one chain over everything the key wrote, in every place) stays with those it is for. One of the person's own
+   * devices gets the log all the same: it may not hold every place the key wrote in. What still goes as a log:
+   * root keys' (the identity foundation), and those of keys that never moved to v2.
+   */
+  #v1Goes(signer: Did): boolean {
+    if (!this.#sendsV1(signer)) return false;
+    if (this.#peerVersion !== 1 && this.#peerProofs && !this.#shared.has('self') && this.replica.restated(signer)) return false;
+    return this.#v1For(signer);
+  }
+
   #v1Heads(): Record<string, number> {
     const heads: Record<string, number> = {};
     for (const [signer, seq] of Object.entries(this.replica.heads())) if (this.#sendsV1(signer as Did) && this.#publicOk(this.replica.authority.personOf(signer as Did))) heads[signer] = seq;
@@ -1059,10 +1095,23 @@ export class PeerSession2 implements FilePeer {
     if (seq > (this.#peerHeads.get(signer) ?? 0)) this.#peerHeads.set(signer, seq);
   }
 
+  /**
+   * Is anything in a key's v1 log for this peer? A v1 log is one chain: it goes whole or not at all. It goes only where
+   * some of it belongs: something in it is public, or of a space the two share (one of the person's own devices shares
+   * `self`, and gets all of it). A log of nothing but someone's other places and direct chats goes to nobody else:
+   * sealed as those events are, they would still say that they exist, when, and in which place (a newcomer to a group
+   * got its members' old logs of their projects and direct chats, 2.12.2026).
+   */
+  #v1For(signer: Did): boolean {
+    if (this.#shared.has('self')) return true;
+    for (const scope of v1Scopes(this.replica, signer)) if (this.#shared.has(scope)) return true;
+    return false;
+  }
+
   #sendMissingV1(): void {
     for (const [signer, seq] of Object.entries(this.#v1Heads())) {
       const peerSeq = this.#peerHeads.get(signer) ?? 0;
-      if (seq <= peerSeq) continue;
+      if (seq <= peerSeq || !this.#v1Goes(signer as Did)) continue;
       const missing = this.replica.store.range(signer as Did, peerSeq + 1);
       for (let i = 0; i < missing.length; i += BATCH) this.#send({ t: 'events', events: missing.slice(i, i + BATCH) });
       this.#peerHeads.set(signer, seq);
@@ -1071,6 +1120,7 @@ export class PeerSession2 implements FilePeer {
 
   #offerV1(event: WeaveEvent): void {
     if (!this.#sendsV1(event.signer) || !this.#publicOk(this.replica.authority.personOf(event.signer)) || (this.#peerHeads.get(event.signer) ?? 0) >= event.seq) return;
+    if (!this.#v1Goes(event.signer)) return;
     this.#send({ t: 'events', events: [event] });
     this.#peerHeads.set(event.signer, event.seq);
   }

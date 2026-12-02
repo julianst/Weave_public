@@ -226,6 +226,31 @@ export class Replica {
     return Math.max(this.store.head(signer)?.seq ?? 0, this.store.number2(signer));
   }
 
+  /** The v1 event a re-signed event (`was`) restates, to send along as its proof: from the key's log, or held by itself. */
+  proofOf(event: EventV2): WeaveEvent | undefined {
+    return event.was === undefined ? undefined : (this.store.get(event.signer, event.n) ?? this.store.original?.(event.signer, event.n));
+  }
+
+  /**
+   * Does every event of a key's v1 log have its re-signing (v2, `was`) here? Then nobody else needs the log: each of
+   * its events goes where it belongs as v2, with the v1 event as its proof. Not so for a root key (the identity
+   * foundation stays v1), a key that never moved to v2 (frozen history), or a log re-signed only in part. Looked at
+   * once per length of the log and of the key's v2 history.
+   */
+  restated(signer: Did): boolean {
+    const seq = this.store.head(signer)?.seq ?? 0;
+    if (!seq) return false;
+    const n = this.store.number2(signer);
+    const had = this.#restated.get(signer);
+    if (had && had.seq === seq && had.n === n) return had.whole;
+    let whole = n >= seq;
+    for (let i = 1; whole && i <= seq; i++) whole = this.store.byNumber(signer, i)?.event.was !== undefined;
+    this.#restated.set(signer, { seq, n, whole });
+    return whole;
+  }
+
+  #restated = new Map<Did, { seq: number; n: number; whole: boolean }>();
+
   get pendingCount(): number {
     return this.#pending.size;
   }
@@ -273,7 +298,7 @@ export class Replica {
     let result: IngestResult;
     try {
       const item = isRecord(input) ? input.wire : input;
-      result = isWireItemV2(item) ? this.#ingestV2(item.e, item.b) : this.#ingestOne(item);
+      result = isWireItemV2(item) ? this.#ingestV2(item.e, item.b, item.w) : this.#ingestOne(item);
     } catch {
       // Whatever threw may have left the store ahead of what is kept.
       this.#kept = undefined;
@@ -356,12 +381,15 @@ export class Replica {
     return { status: 'accepted' };
   }
 
-  #ingestV2(input: unknown, body: Json | undefined): IngestResult {
+  #ingestV2(input: unknown, body: Json | undefined, proof?: unknown): IngestResult {
     if (!isWellFormedV2(input)) return { status: 'rejected', reason: 'malformed event' };
     const event = input;
     if (event.kind === KIND_IDENTITY || event.kind === KIND_ROTATE) return { status: 'rejected', reason: `${event.kind} stays v1` };
     if (!verifyEventV2(event)) return { status: 'rejected', reason: 'bad signature' };
     this.#vouch(event.signer, event.author, event.n);
+    // The v1 event it re-signs, sent along as its proof (WireItemV2.w): the key's own, with that number. Its body is the event's.
+    const sent = event.was !== undefined && isWellFormedEvent(proof) && proof.signer === event.signer && proof.seq === event.n && verifyEventSignature(proof) ? proof : undefined;
+    if (sent && body === undefined && event.class === 'content') body = sent.body;
     // A body that doesn't match is dropped; the event stands without it.
     const goodBody = event.class === 'content' && body !== undefined && !this.store.forgotten(event.body) && bodyMatches(event, body) ? body : undefined;
     const ownId = eventIdV2(event);
@@ -380,12 +408,16 @@ export class Replica {
       }
       return { status: 'duplicate' };
     }
-    const v1 = this.store.get(event.signer, event.n);
+    // The v1 event with its number: in the key's log, or held by itself as an earlier proof, or sent along now.
+    const held = this.store.get(event.signer, event.n) ?? this.store.original?.(event.signer, event.n);
+    const v1 = held ?? (this.store.putOriginal ? sent : undefined);
     if (event.was !== undefined) {
       // `was` lets a key re-sign its own v1 event under its old id, and nothing else: it waits for that event, and must restate it.
       if (!v1) return this.#park(`v2 ${ownId}`, wireItem(event, goodBody), 'was: waiting for the v1 event it restates', 'chain');
       if (event.was !== eventId(v1) || !restatesV1(v1, event)) return { status: 'rejected', reason: "was names an event it doesn't restate" };
     } else if (v1) return this.#fork(event.signer);
+    // What waits (for its chain, for its key to be allowed) keeps its proof with it.
+    const waiting = () => wireItem(event, goodBody, held ? undefined : sent);
     const id = canonicalIdV2(event);
     // Another event already answers to this id (a `was` naming another key's event).
     if (this.store.get2(id)) return { status: 'rejected', reason: 'id already taken' };
@@ -394,7 +426,7 @@ export class Replica {
       const head = this.store.chainHead(event.signer, event.space);
       const expected = (head?.seq ?? 0) + 1;
       if (event.seq < expected) return eventIdV2(this.store.chainAt(event.signer, event.space, event.seq)!) === ownId ? { status: 'duplicate' } : this.#fork(event.signer);
-      if (event.seq > expected) return this.#park(`v2 ${ownId}`, wireItem(event, goodBody), 'gap in chain', 'chain');
+      if (event.seq > expected) return this.#park(`v2 ${ownId}`, waiting(), 'gap in chain', 'chain');
       if (event.prev !== (head ? eventIdV2(head) : null)) return { status: 'rejected', reason: 'broken hash chain' };
     }
     // Two content events of one key at the same number in a space: a fork, like two at one n.
@@ -402,11 +434,13 @@ export class Replica {
 
     const record = recordOfV2(id, event, goodBody);
     const check = this.authority.check(record);
-    if (!check.ok) return check.retry ? this.#park(`v2 ${ownId}`, wireItem(event, goodBody), check.reason, 'auth') : { status: 'rejected', reason: check.reason };
+    if (!check.ok) return check.retry ? this.#park(`v2 ${ownId}`, waiting(), check.reason, 'auth') : { status: 'rejected', reason: check.reason };
     const refused = timed('admitting', () => this.admit?.(event, goodBody));
     if (refused) return { status: 'rejected', reason: refused };
 
     this.#write(() => {
+      // The proof stays with the event, for whoever gets the event from here.
+      if (!held && v1) this.store.putOriginal!(v1);
       this.store.add2({ id, event });
       if (goodBody !== undefined) this.store.putBody(event.body as string, goodBody);
     });
@@ -492,7 +526,7 @@ export class Replica {
       const keyEvent = KEY_KINDS.has(accepted.kind);
       for (const [key, parked] of [...this.#pending]) {
         if (!this.#pending.has(key) || (parked.signer !== accepted.signer && !(keyEvent && parked.waits === 'auth'))) continue;
-        const result = isWireItemV2(parked.item) ? this.#ingestV2(parked.item.e, parked.item.b) : this.#ingestOne(parked.item);
+        const result = isWireItemV2(parked.item) ? this.#ingestV2(parked.item.e, parked.item.b, parked.item.w) : this.#ingestOne(parked.item);
         if (result.status === 'accepted') queue.push(this.#about(parked.item));
         else if (result.status !== 'pending') this.#unpark(key);
       }
@@ -501,4 +535,4 @@ export class Replica {
 }
 
 const pendingKey = (event: WeaveEvent): string => `${event.signer}#${event.seq}`;
-const wireItem = (event: EventV2, body: Json | undefined): WireItemV2 => ({ e: event, ...(body !== undefined ? { b: body } : {}) });
+const wireItem = (event: EventV2, body: Json | undefined, proof?: WeaveEvent): WireItemV2 => ({ e: event, ...(body !== undefined ? { b: body } : {}), ...(proof ? { w: proof } : {}) });
