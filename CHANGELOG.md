@@ -2,6 +2,24 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.41.0 · 2026-12-03
+
+- A link into a group lets whoever uses it in at the storage node, so the group is there while its creator is off
+- Keys & devices has a switch for having your places held at a storage node
+- A node with a network of its own can have its places held at a storage node, and a phone takes its account with the first link it follows
+- A key's v1 log stays with those it is for: what others need of it goes one event at a time, with its proof
+- A phone with a node of its own follows a link to join: Bare gets an address's origin and a WebSocket
+- A Hyperswarm connection that stays silent is dropped, so a join no longer waits 15 to 40 s
+- A storage node fills its browser with a video's chunks no faster than the connection sends them: the session it hands the connection to sees what is still to be sent (handing it over lost that, and past 32 MB waiting the connection was cut, again and again)
+- An iPhone with the app opens the website's links to join in it
+- A phone opens weave: links from other apps, and its worker no longer answers what a component says
+- A storage node takes the topics of more than 64 spaces: a browser puts them all on the first space, which allowed 64 (martl's 65th space left all his browsers with no connection)
+- Weave Web's fs stand-in has statfsSync too: the storage node's disk numbers broke the bundle
+- Weave Web without an invitation, where its storage node is opened; and the node's numbers for whoever runs it
+- A phone with a node of its own plays and saves large files: its worker serves them by range
+- Large files: a file whose leaves are here is fetched again after its state was let go (a storage node asked once for the leaves, then never for a chunk: the leaves it asked for again were turned away as already here)
+- The phone's own node says how it is doing in the device's log, and the devices table fits a phone
+
 ## v0.40.0 · 2026-11-30
 
 - Blob v2: where it stands, what was checked and what is open
