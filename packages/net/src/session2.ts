@@ -1073,15 +1073,19 @@ export class PeerSession2 implements FilePeer {
   }
 
   /**
-   * Does a key's v1 log go to this peer? Not where the peer takes re-signed events with their v1 originals as proof
-   * (`proofs`) and the whole log is re-signed: then each of its events goes where it belongs, as v2, and the log
-   * (one chain over everything the key wrote, in every place) stays with those it is for. One of the person's own
-   * devices gets the log all the same: it may not hold every place the key wrote in. What still goes as a log:
-   * root keys' (the identity foundation), and those of keys that never moved to v2.
+   * Does a key's v1 log go to this peer? Not where the whole log is re-signed: then each of its events goes where it
+   * belongs, as v2 with its v1 original as proof, and the log (one chain over everything the key wrote, in every
+   * place) stays with those it is for. One of the person's own devices gets the log all the same: it may not hold
+   * every place the key wrote in. What still goes as a log: root keys' (the identity foundation), and those of keys
+   * that never moved to v2.
+   *
+   * A peer from before proofs (v0.40 and older) took a re-signed event only with the log, and got it for that until
+   * 3.12.2026. It no longer does: what such a key wrote stays away from it until it is updated (its re-signed events
+   * wait there for a v1 event that doesn't come).
    */
   #v1Goes(signer: Did): boolean {
     if (!this.#sendsV1(signer)) return false;
-    if (this.#peerVersion !== 1 && this.#peerProofs && !this.#shared.has('self') && this.replica.restated(signer)) return false;
+    if (!this.#shared.has('self') && this.replica.restated(signer)) return false;
     return this.#v1For(signer);
   }
 

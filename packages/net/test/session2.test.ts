@@ -135,14 +135,15 @@ describe('PeerSession2: members-only sync', () => {
     expect(c.replica.events((r) => r.signer === old.did).map((r) => r.id)).toEqual([eventId(profile)]);
     second.close();
 
-    // A node from before this says nothing of proofs: it gets the log, as it always did (it takes the profile no other way).
+    // A node from before this says nothing of proofs: it no longer gets the log either, and so nothing of what the
+    // key wrote, until it is updated (it takes the profile no other way).
     const before = peer('group:a');
     const [sa, sb] = duplexPair();
     const left = new PeerSession2(a.replica, sa, { access: { spaces: () => a.spaces } });
     const right = new PeerSession2(before.replica, sb, { access: { spaces: () => before.spaces }, proofs: false });
     await settle(a, before);
-    expect(before.replica.store.head(old.did)?.seq).toBe(3);
-    expect(before.replica.events((r) => r.signer === old.did && r.scope === 'public').map((r) => [r.v, r.id])).toEqual([[2, eventId(profile)]]);
+    expect(before.replica.store.head(old.did)).toBeUndefined();
+    expect(before.replica.events((r) => r.signer === old.did)).toEqual([]);
     left.close();
     right.close();
   });
