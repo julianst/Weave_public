@@ -156,11 +156,11 @@ export class SqlStore implements LogStore {
   }
 
   /** v1 originals held apart from their logs (LogStore.original). A home opened only to read, from before the table was: none. */
-  #originals?: { get: SqlStatement; put: SqlStatement } | null;
-  #originalsTable(): { get: SqlStatement; put: SqlStatement } | null {
+  #originals?: { get: SqlStatement; put: SqlStatement; all: SqlStatement } | null;
+  #originalsTable(): { get: SqlStatement; put: SqlStatement; all: SqlStatement } | null {
     if (this.#originals !== undefined) return this.#originals;
     try {
-      this.#originals = { get: this.db.prepare('SELECT json FROM originals WHERE signer = ? AND seq = ?'), put: this.db.prepare('INSERT OR IGNORE INTO originals (signer, seq, json) VALUES (?, ?, ?)') };
+      this.#originals = { get: this.db.prepare('SELECT json FROM originals WHERE signer = ? AND seq = ?'), put: this.db.prepare('INSERT OR IGNORE INTO originals (signer, seq, json) VALUES (?, ?, ?)'), all: this.db.prepare('SELECT json FROM originals') };
     } catch {
       this.#originals = null;
     }
@@ -174,6 +174,10 @@ export class SqlStore implements LogStore {
 
   putOriginal(event: WeaveEvent): void {
     this.#originalsTable()?.put.run(event.signer, event.seq, JSON.stringify(event));
+  }
+
+  originals(): WeaveEvent[] {
+    return ((this.#originalsTable()?.all.all() ?? []) as Array<{ json: string }>).map((row) => JSON.parse(row.json) as WeaveEvent);
   }
 
   add2({ id, event }: StoredV2): void {

@@ -74,7 +74,7 @@ describe('PeerSession2: members-only sync', () => {
     expect(texts(b, 'public')).toEqual(['for all']);
   });
 
-  it("sends a key's v1 log only where some of it belongs: not one of nothing but other places and direct chats", async () => {
+  it("sends a key's v1 log only to whom all of it is for, and the rest of what is theirs one event at a time", async () => {
     const a = peer('group:a', 'project:p');
     const b = peer('group:a');
     // Three keys with history from before v2, each its own chain: one with something public in it, one that wrote in
@@ -89,16 +89,73 @@ describe('PeerSession2: members-only sync', () => {
     a.replica.append(elsewhere, { kind: 'weave.sealed', scope: 'direct:d', body: { box: 'w' } });
     const { close } = connect(a, b);
     await settle(a, b);
-    expect(b.replica.number(open.did)).toBe(2); // whole, as a chain goes: the part of it that is public is needed
-    expect(b.replica.number(inGroup.did)).toBe(1);
-    expect(b.replica.number(elsewhere.did)).toBe(0);
+    const of = (p: Peer, key: SigningIdentity) => p.replica.events((r) => r.signer === key.did).map((r) => [r.scope, r.body]);
+    // The profile by itself: the log it is in holds a project's event too, which is none of b's.
+    expect(of(b, open)).toEqual([['public', { name: 'Open' }]]);
+    expect(b.replica.store.head(open.did)).toBeUndefined();
+    expect(b.replica.store.original!(open.did, 2)).toBeUndefined();
+    expect(b.replica.number(inGroup.did)).toBe(1); // whole: all of it is the group's
+    expect(of(b, elsewhere)).toEqual([]);
     close();
-    // Once b holds the project too, that log is for it as well.
+
+    // b hands the profile on the same way, to someone who never met a.
+    const c = peer('group:a');
+    const onward = connect(b, c);
+    await settle(b, c);
+    expect(of(c, open)).toEqual([['public', { name: 'Open' }]]);
+    onward.close();
+
+    // A node from before this takes v1 events only as a log: it gets the log that is all the group's, and nothing of the other two.
+    const before = peer('group:a');
+    const [sa, sb] = duplexPair();
+    const left = new PeerSession2(a.replica, sa, { access: { spaces: () => a.spaces } });
+    const right = new PeerSession2(before.replica, sb, { access: { spaces: () => before.spaces }, alone: false });
+    await settle(a, before);
+    expect(before.replica.number(inGroup.did)).toBe(1);
+    expect(of(before, open)).toEqual([]);
+    left.close();
+    right.close();
+
+    // Once b holds the project too: the first log is all for it and comes whole, the event held by itself in its place;
+    // of the last, the project's event by itself (its direct chat stays where it is).
     b.spaces.push({ space: 'project:p', keys: [KEYS['project:p']] });
     const again = connect(a, b);
     await settle(a, b);
-    expect(b.replica.number(elsewhere.did)).toBe(2);
+    expect(b.replica.store.head(open.did)?.seq).toBe(2);
+    expect(of(b, open)).toEqual([['public', { name: 'Open' }], ['project:p', { box: 'x' }]]);
+    expect(of(b, elsewhere)).toEqual([['project:p', { box: 'z' }]]);
+    expect(b.replica.store.head(elsewhere.did)).toBeUndefined();
     again.close();
+  });
+
+  it('takes a v1 event by itself only as its key signed it, once, and in a place the two share', async () => {
+    const a = peer('group:a');
+    const b = peer('group:a');
+    const key = createIdentity();
+    const profile = a.replica.append(key, { kind: 'weave.profile', scope: 'public', body: { name: 'One' } });
+    a.replica.append(key, { kind: 'weave.sealed', scope: 'direct:d', body: { box: 'chat' } });
+    // Another event of the same key with the same number is a fork, as in a log; a changed one is not the key's.
+    const other = new Replica().append(key, { kind: 'weave.profile', scope: 'public', body: { name: 'Two' } });
+    expect(b.replica.ingestAlone({ ...profile, body: { name: 'Forged' } }).status).toBe('rejected');
+    expect(b.replica.ingestAlone(profile).status).toBe('accepted');
+    expect(b.replica.ingestAlone(profile).status).toBe('duplicate');
+    expect(b.replica.ingestAlone(other)).toMatchObject({ status: 'rejected', reason: 'conflicting event (fork)' });
+    // What a peer sends by itself in a place the connection doesn't share is not taken.
+    const [sa, sb] = duplexPair();
+    const left = new PeerSession2(a.replica, sa, { access: { spaces: () => a.spaces } });
+    const right = new PeerSession2(b.replica, sb, { access: { spaces: () => b.spaces } });
+    await settle(a, b);
+    sa.write(`${JSON.stringify({ t: 'v1events', events: [a.replica.store.get(key.did, 2)] })}
+`);
+    await settle(a, b);
+    expect(b.replica.events((r) => r.signer === key.did).map((r) => r.scope)).toEqual(['public']);
+    // And a peer gets by itself only what it was offered: asking for the direct chat's event brings nothing.
+    sb.write(`${JSON.stringify({ t: 'v1want', ids: [[key.did, 2]] })}
+`);
+    await settle(a, b);
+    expect(b.replica.store.original!(key.did, 2)).toBeUndefined();
+    left.close();
+    right.close();
   });
 
   it("sends what a key re-signed with its v1 original as proof, and nothing of the key's v1 log", async () => {

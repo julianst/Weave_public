@@ -47,6 +47,11 @@ const isKeyEventV2 = (event: EventV2): boolean => event.class === 'control' && e
  * to be missing. Every v2 event carries the key's number n, which goes on from
  * its v1 seq: two different events of one key with the same number are a fork,
  * whichever version they are in, unless the v2 one re-signs (`was`) the v1 one.
+ *
+ * A v1 log is one chain over everything its key wrote, in every place: whole, it tells whoever gets it of places that
+ * are none of theirs. So a v1 event may also be taken by itself (`ingestAlone`), without the chain before it: signed
+ * by its key and judged like any other, kept apart from the logs. What the chain would have shown (a gap) isn't seen
+ * then; two different events of one key with the same number still are.
  */
 export class Replica {
   readonly store: LogStore;
@@ -148,7 +153,7 @@ export class Replica {
     this.store = store;
     // Replay key events in dependency order: identities, then rotations (each needs the one before),
     // then delegations and revocations of both versions (twice: devices delegate agents).
-    const v1 = store.signers().flatMap((signer) => store.range(signer, 1));
+    const v1 = [...store.signers().flatMap((signer) => store.range(signer, 1)), ...this.#alone()];
     const v2 = store.all2();
     // What each key signed says whose it is (see Authority.vouch): whatever order the delegations come in.
     for (const e of v1) this.authority.vouch(e.signer, e.author, e.seq);
@@ -211,13 +216,52 @@ export class Replica {
 
   /** Every key with events here, of either version. */
   signers(): Did[] {
-    return [...new Set([...this.store.signers(), ...this.store.signers2()])];
+    return [...new Set([...this.store.signers(), ...this.store.signers2(), ...this.#alone().map((e) => e.signer)])];
+  }
+
+  /** v1 events held by themselves that stand for themselves: no v2 event restates them, and no log here holds them. */
+  #aloneList?: WeaveEvent[];
+  #alone(): WeaveEvent[] {
+    return (this.#aloneList ??= (this.store.originals?.() ?? []).filter((e) => !this.store.byNumber(e.signer, e.seq) && !this.store.get(e.signer, e.seq)));
+  }
+
+  /** Can this replica take v1 events one at a time (its store keeps them apart from the logs)? */
+  get takesAlone(): boolean {
+    return !!this.store.putOriginal && !!this.store.originals;
+  }
+
+  /** v1 events no v2 event restates, by the place they are in: from the logs and those held by themselves. */
+  #unrestated?: Map<string, WeaveEvent[]>;
+  v1In(scope: string): WeaveEvent[] {
+    if (!this.#unrestated) {
+      const by = new Map<string, WeaveEvent[]>();
+      const put = (e: WeaveEvent) => {
+        if (this.store.byNumber(e.signer, e.seq)) return;
+        const list = by.get(e.scope);
+        if (list) list.push(e);
+        else by.set(e.scope, [e]);
+      };
+      for (const signer of this.store.signers()) for (const e of this.store.range(signer, 1)) put(e);
+      for (const e of this.#alone()) put(e);
+      this.#unrestated = by;
+    }
+    return this.#unrestated.get(scope) ?? [];
+  }
+
+  /** The v1 event a key signed with this number, wherever it is held: in its log, or by itself. */
+  v1At(signer: Did, seq: number): WeaveEvent | undefined {
+    return this.store.get(signer, seq) ?? this.store.original?.(signer, seq);
+  }
+
+  /** Is a key's event with this number here, in any form (its v1 event, or the v2 event that restates it)? */
+  hasNumber(signer: Did, seq: number): boolean {
+    return !!this.v1At(signer, seq) || !!this.store.byNumber(signer, seq);
   }
 
   /** A key's valid events of both versions, by number (a re-signed v1 event only once, as v2). */
   eventsBy(signer: Did): WeaveRecord[] {
     const v2 = this.store.range2(signer).map((stored) => this.#recordOf(stored));
-    const v1 = this.store.range(signer, 1).filter((e) => !this.store.byNumber(signer, e.seq)).map((e) => recordOfV1(e));
+    const v1 = [...this.store.range(signer, 1), ...this.#alone().filter((e) => e.signer === signer)].filter((e) => !this.store.byNumber(signer, e.seq)).map((e) => recordOfV1(e));
     return [...v1, ...v2].filter((r) => this.authority.check(r).ok).sort((a, b) => a.seq - b.seq);
   }
 
@@ -309,6 +353,51 @@ export class Replica {
   }
 
   /**
+   * Take a v1 event by itself, without the chain before it: where the rest of its key's log is not for this node (a
+   * key that never moved to v2 wrote in a place we share and in others we don't). Checked as any v1 event but for its
+   * place in the chain, and kept apart from the logs.
+   */
+  ingestAlone(input: unknown): IngestResult {
+    let result: IngestResult;
+    try {
+      result = this.#ingestAlone(input);
+    } catch {
+      this.#kept = undefined;
+      return { status: 'rejected', reason: 'malformed' };
+    }
+    if (result.status === 'accepted') timed('events that waited', () => this.#drainPending(this.#about(input)));
+    return result;
+  }
+
+  #ingestAlone(input: unknown): IngestResult {
+    if (!this.takesAlone) return { status: 'rejected', reason: 'no place for an event by itself' };
+    if (!isWellFormedEvent(input)) return { status: 'rejected', reason: 'malformed event' };
+    const event = input;
+    if (!verifyEventSignature(event)) return { status: 'rejected', reason: 'bad signature' };
+    this.#vouch(event.signer, event.author, event.seq);
+    const held = this.v1At(event.signer, event.seq);
+    if (held) return eventId(held) === eventId(event) ? { status: 'duplicate' } : this.#fork(event.signer);
+    // Its number is taken by a v2 event: its re-signing (which came without it), or a fork.
+    const taken = this.store.byNumber(event.signer, event.seq);
+    if (taken && taken.event.was !== eventId(event)) return this.#fork(event.signer);
+    const key = `alone ${pendingKey(event)}`;
+    const check = this.authority.check(event);
+    if (!check.ok) return check.retry ? this.#park(key, event, check.reason, 'auth') : { status: 'rejected', reason: check.reason };
+
+    this.#write(() => this.store.putOriginal!(event));
+    this.#aloneList = this.#unrestated = undefined;
+    this.#unpark(key);
+    if (taken) return { status: 'accepted' }; // the v2 event stands for it, and was told of
+    this.#taken1.set(eventId(event), this.#taken1.size + 1);
+    if (KEY_KINDS.has(event.kind)) {
+      this.authority.apply(event);
+      this.#kept = undefined;
+    } else this.#keep(recordOfV1(event));
+    if (this.#listeners.size) this.#notify(recordOfV1(event));
+    return { status: 'accepted' };
+  }
+
+  /**
    * All valid events of both versions as records, oldest first by claimed time
    * (then signer, then number). Events from revoked keys past their cutoff are
    * left out, and so is a v1 event that a v2 event re-signs: the v2 one stands
@@ -332,6 +421,11 @@ export class Replica {
         const record = recordOfV1(event);
         if (filter(record)) all.push(record);
       }
+    }
+    for (const event of this.#alone()) {
+      if (!this.authority.check(event).ok) continue;
+      const record = recordOfV1(event);
+      if (filter(record)) all.push(record);
     }
     return all.sort(recordOrder);
   }
@@ -365,11 +459,22 @@ export class Replica {
     // The number is taken by a v2 event that isn't this one re-signed.
     const taken = this.store.byNumber(event.signer, event.seq);
     if (taken && taken.event.was !== eventId(event)) return this.#fork(event.signer);
+    // Held by itself already (taken alone, before the log was for us): the same event, or a fork.
+    const alone = this.store.original?.(event.signer, event.seq);
+    if (alone && eventId(alone) !== eventId(event)) return this.#fork(event.signer);
 
     const check = this.authority.check(event);
     if (!check.ok) return check.retry ? this.#park(pendingKey(event), event, check.reason, 'auth') : { status: 'rejected', reason: check.reason };
 
     this.#write(() => this.store.append(event));
+    this.#unrestated = undefined;
+    if (alone) {
+      // It counted already, and was told of: it is in its log now, nothing else changes.
+      this.#aloneList = undefined;
+      this.#kept = undefined;
+      this.#unpark(pendingKey(event));
+      return { status: 'accepted' };
+    }
     this.#taken1.set(eventId(event), this.#taken1.size + 1);
     this.#unpark(pendingKey(event));
     if (KEY_KINDS.has(event.kind)) {
@@ -442,6 +547,7 @@ export class Replica {
       // The proof stays with the event, for whoever gets the event from here.
       if (!held && v1) this.store.putOriginal!(v1);
       this.store.add2({ id, event });
+      if (event.was !== undefined) this.#aloneList = this.#unrestated = undefined;
       if (goodBody !== undefined) this.store.putBody(event.body as string, goodBody);
     });
     this.#unpark(`v2 ${ownId}`);
@@ -526,7 +632,7 @@ export class Replica {
       const keyEvent = KEY_KINDS.has(accepted.kind);
       for (const [key, parked] of [...this.#pending]) {
         if (!this.#pending.has(key) || (parked.signer !== accepted.signer && !(keyEvent && parked.waits === 'auth'))) continue;
-        const result = isWireItemV2(parked.item) ? this.#ingestV2(parked.item.e, parked.item.b, parked.item.w) : this.#ingestOne(parked.item);
+        const result = isWireItemV2(parked.item) ? this.#ingestV2(parked.item.e, parked.item.b, parked.item.w) : key.startsWith('alone ') ? this.#ingestAlone(parked.item) : this.#ingestOne(parked.item);
         if (result.status === 'accepted') queue.push(this.#about(parked.item));
         else if (result.status !== 'pending') this.#unpark(key);
       }

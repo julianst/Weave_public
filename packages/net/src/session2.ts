@@ -86,6 +86,9 @@ export type Message2 =
   | { t: 'keys'; space: string; items: unknown[] }
   | { t: 'heads'; heads: Record<string, number> }
   | { t: 'events'; events: unknown[] }
+  | { t: 'v1'; ids: Array<[string, number]> }
+  | { t: 'v1want'; ids: Array<[string, number]> }
+  | { t: 'v1events'; events: unknown[] }
   | { t: 'keeping?'; ids: string[]; choice?: true }
   | { t: 'keeping'; streams: Record<string, string[]> }
   | { t: 'kept?'; id: string }
@@ -298,6 +301,12 @@ export class PeerSession2 implements FilePeer {
   readonly neg: boolean;
   /** Set false to say nothing of `proofs` (as nodes before it do): for tests of what such a peer gets. */
   readonly proofs: boolean;
+  /** The peer takes v1 events one at a time, each in its place (`alone` in its hello). */
+  #peerAlone = false;
+  /** We do (where the store keeps them apart from the logs). Set false to say nothing of it, as nodes before it do. */
+  readonly alone: boolean;
+  /** v1 events offered to the peer one at a time on this connection: only those are handed over when it asks. */
+  #aloneOffered = new Set<string>();
   /** Asking a keeper again is due (after it was told to let go, or gave something back). */
   #keepSoon?: ReturnType<typeof setTimeout>;
   /** Asked once more after telling a keeper to let go, so the node knows that it did (once per connection). */
@@ -321,10 +330,11 @@ export class PeerSession2 implements FilePeer {
   #unsubscribe: () => void;
   #closed = false;
 
-  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; files?: FileSource; neg?: boolean; proofs?: boolean }) {
+  constructor(replica: Replica, stream: PeerStream, options: { access: SpaceAccess; handshakeHash?: Uint8Array; initiator?: boolean; blobs?: BlobSource; files?: FileSource; neg?: boolean; proofs?: boolean; alone?: boolean }) {
     this.replica = replica;
     this.neg = options.neg !== false;
     this.proofs = options.proofs !== false;
+    this.alone = options.alone !== false && replica.takesAlone;
     this.stream = stream;
     this.blobs = options.blobs;
     this.files = options.files;
@@ -440,7 +450,7 @@ export class PeerSession2 implements FilePeer {
     if (this.#peerVersion !== null && !this.#speaks()) return;
     const tags = this.#access.spaces().flatMap((held) => held.keys.map((key) => this.#tag(held, key, this.#role)));
     const id = this.#ourId();
-    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : []), ...(this.proofs ? ['proofs'] : [])];
+    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : []), ...(this.proofs ? ['proofs'] : []), ...(this.alone ? ['alone'] : [])];
     this.#send({ t: 'hello', v: WIRE_VERSION, tags, ...(features.length ? { features } : {}), ...(id ? { id } : {}) });
     // Spaces new here may be ones the peer already said it holds.
     if (this.#peerTags) this.#hello(this.#peerTags);
@@ -460,6 +470,7 @@ export class PeerSession2 implements FilePeer {
     this.#started.set('public', '');
     this.#startSpace('public');
     if (this.#peerHeads.size) this.#sendMissingV1();
+    else this.#offerAlone();
   }
 
   /** A blob for a peer that keeps ours (a person's storage node), or one it asked for that came late. */
@@ -626,6 +637,7 @@ export class PeerSession2 implements FilePeer {
           this.#peerNeg = this.neg && Array.isArray(message.features) && message.features.includes('neg');
           this.#peerFiles = !!this.files && Array.isArray(message.features) && message.features.includes('files');
           this.#peerProofs = Array.isArray(message.features) && message.features.includes('proofs');
+          this.#peerAlone = Array.isArray(message.features) && message.features.includes('alone');
           this.#filesIn();
           this.#peerId = this.#theirId(message.id);
           this.#hello(message.tags, v === WIRE_VERSION);
@@ -655,6 +667,35 @@ export class PeerSession2 implements FilePeer {
             const e = event as Partial<WeaveEvent>;
             if (typeof e.signer === 'string' && Number.isSafeInteger(e.seq)) this.#notePeerHead(e.signer, e.seq!);
             this.replica.ingest(event);
+          }
+        }
+        break;
+      case 'v1':
+        // v1 events offered one at a time: those not here are asked for.
+        if (v2 && this.alone && Array.isArray(message.ids)) {
+          const want = message.ids.slice(0, 4096).filter((id): id is [string, number] => Array.isArray(id) && typeof id[0] === 'string' && Number.isSafeInteger(id[1]) && !this.replica.hasNumber(id[0] as Did, id[1]));
+          for (let i = 0; i < want.length; i += 1024) this.#send({ t: 'v1want', ids: want.slice(i, i + 1024) });
+        }
+        break;
+      case 'v1want':
+        if (v2 && Array.isArray(message.ids)) {
+          const events: WeaveEvent[] = [];
+          for (const id of message.ids.slice(0, 4096)) {
+            if (!Array.isArray(id) || typeof id[0] !== 'string' || !Number.isSafeInteger(id[1]) || !this.#aloneOffered.has(`${id[0]} ${id[1]}`)) continue;
+            const event = this.replica.v1At(id[0] as Did, id[1]);
+            // Looked at again: what the peer may have can have changed since the offer.
+            if (event && this.#aloneFor(event)) events.push(event);
+          }
+          for (let i = 0; i < events.length; i += BATCH) this.#send({ t: 'v1events', events: events.slice(i, i + BATCH) });
+        }
+        break;
+      case 'v1events':
+        // Each in a place this connection shares, and nothing where the peer only reads.
+        if (v2 && this.alone && Array.isArray(message.events)) {
+          for (const event of message.events) {
+            const scope = (event as Partial<WeaveEvent> | null)?.scope;
+            if (typeof scope !== 'string' || !this.#shared.has(scope) || this.#readOnly.has(scope)) continue;
+            this.replica.ingestAlone(event);
           }
         }
         break;
@@ -885,6 +926,13 @@ export class PeerSession2 implements FilePeer {
       this.#started.delete('public');
       if (this.#peerHeads.size) this.#sendMissingV1();
     }
+    // v1 events of the places shared now, for a peer their logs aren't for: one at a time. A look again may come
+    // after the node closed its store (a timer of this session's): then there is nothing to offer.
+    try {
+      this.#offerAlone();
+    } catch {
+      // The store is gone.
+    }
     for (const space of behind) {
       if (this.#behind.has(space)) continue;
       this.#sendKeys(space);
@@ -1073,20 +1121,26 @@ export class PeerSession2 implements FilePeer {
   }
 
   /**
-   * Does a key's v1 log go to this peer? Not where the whole log is re-signed: then each of its events goes where it
-   * belongs, as v2 with its v1 original as proof, and the log (one chain over everything the key wrote, in every
-   * place) stays with those it is for. One of the person's own devices gets the log all the same: it may not hold
-   * every place the key wrote in. What still goes as a log: root keys' (the identity foundation), and those of keys
-   * that never moved to v2.
+   * Does a key's v1 log go to this peer? A log is one chain over everything the key wrote, in every place: it goes
+   * whole or not at all. So it goes only to whom all of it is for: one of the person's own devices (which shares
+   * `self`), and a peer that shares every place in it (a root key's log of nothing but identity and delegations, all
+   * public, goes to anyone who may know the person). Everyone else gets what is for them one event at a time: what
+   * the key re-signed as v2 with its v1 original as proof (#sendItems), the rest as v1 events by themselves, each in
+   * its place (#offerAlone).
    *
-   * A peer from before proofs (v0.40 and older) took a re-signed event only with the log, and got it for that until
-   * 3.12.2026. It no longer does: what such a key wrote stays away from it until it is updated (its re-signed events
-   * wait there for a v1 event that doesn't come).
+   * Until 3.12.2026 a log went whole to anyone it held something for: a profile in it took the key's direct chats
+   * and other projects along, sealed, to everyone who shared a group with its person. A peer from before `proofs` or
+   * `alone` (v0.41 and older) takes events no other way, and no longer gets such a log: what the key wrote stays away
+   * from it until it is updated.
    */
   #v1Goes(signer: Did): boolean {
     if (!this.#sendsV1(signer)) return false;
-    if (!this.#shared.has('self') && this.replica.restated(signer)) return false;
-    return this.#v1For(signer);
+    if (this.#shared.has('self')) return true;
+    if (this.replica.restated(signer)) return false;
+    const scopes = v1Scopes(this.replica, signer);
+    if (!scopes.size) return false;
+    for (const scope of scopes) if (!this.#shared.has(scope)) return false;
+    return true;
   }
 
   #v1Heads(): Record<string, number> {
@@ -1099,17 +1153,29 @@ export class PeerSession2 implements FilePeer {
     if (seq > (this.#peerHeads.get(signer) ?? 0)) this.#peerHeads.set(signer, seq);
   }
 
+  /** May this v1 event go to the peer by itself: in a place the two share, of someone it may know, and not restated (that goes as v2). */
+  #aloneFor(event: WeaveEvent): boolean {
+    return this.#shared.has(event.scope) && this.#publicOk(this.replica.authority.personOf(event.signer)) && !this.replica.store.byNumber(event.signer, event.seq);
+  }
+
   /**
-   * Is anything in a key's v1 log for this peer? A v1 log is one chain: it goes whole or not at all. It goes only where
-   * some of it belongs: something in it is public, or of a space the two share (one of the person's own devices shares
-   * `self`, and gets all of it). A log of nothing but someone's other places and direct chats goes to nobody else:
-   * sealed as those events are, they would still say that they exist, when, and in which place (a newcomer to a group
-   * got its members' old logs of their projects and direct chats, 2.12.2026).
+   * v1 events for this peer whose log isn't (#v1Goes): offered by key and number, each in a place the two share. The
+   * peer asks for those it hasn't, so a frozen history costs its numbers per connection, not its events.
    */
-  #v1For(signer: Did): boolean {
-    if (this.#shared.has('self')) return true;
-    for (const scope of v1Scopes(this.replica, signer)) if (this.#shared.has(scope)) return true;
-    return false;
+  #offerAlone(events?: WeaveEvent[]): void {
+    if (!this.#peerAlone || !this.#speaks()) return;
+    const goes = new Map<Did, boolean>();
+    const ids: Array<[string, number]> = [];
+    for (const event of events ?? [...this.#shared].flatMap((scope) => this.replica.v1In(scope))) {
+      const key = `${event.signer} ${event.seq}`;
+      if (this.#aloneOffered.has(key) || !this.#aloneFor(event)) continue;
+      let whole = goes.get(event.signer);
+      if (whole === undefined) goes.set(event.signer, (whole = this.#v1Goes(event.signer)));
+      if (whole) continue;
+      this.#aloneOffered.add(key);
+      ids.push([event.signer, event.seq]);
+    }
+    for (let i = 0; i < ids.length; i += 1024) this.#send({ t: 'v1', ids: ids.slice(i, i + 1024) });
   }
 
   #sendMissingV1(): void {
@@ -1120,11 +1186,13 @@ export class PeerSession2 implements FilePeer {
       for (let i = 0; i < missing.length; i += BATCH) this.#send({ t: 'events', events: missing.slice(i, i + BATCH) });
       this.#peerHeads.set(signer, seq);
     }
+    this.#offerAlone();
   }
 
   #offerV1(event: WeaveEvent): void {
-    if (!this.#sendsV1(event.signer) || !this.#publicOk(this.replica.authority.personOf(event.signer)) || (this.#peerHeads.get(event.signer) ?? 0) >= event.seq) return;
-    if (!this.#v1Goes(event.signer)) return;
+    if (!this.#publicOk(this.replica.authority.personOf(event.signer))) return;
+    if (!this.#v1Goes(event.signer)) return this.#offerAlone([event]);
+    if ((this.#peerHeads.get(event.signer) ?? 0) >= event.seq || !this.replica.store.get(event.signer, event.seq)) return;
     this.#send({ t: 'events', events: [event] });
     this.#peerHeads.set(event.signer, event.seq);
   }
