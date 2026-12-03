@@ -2,6 +2,10 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.41.1 · 2026-12-03
+
+- A key's re-signed v1 log goes to nobody but its person's own devices, a node from before proofs included
+
 ## v0.41.0 · 2026-12-03
 
 - A link into a group lets whoever uses it in at the storage node, so the group is there while its creator is off
